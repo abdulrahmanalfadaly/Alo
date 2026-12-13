@@ -57,6 +57,10 @@ class Translator(
         val target: TargetLang,
         /** Translate everything now and hold nothing back (end of the talk, or a retry). */
         val finish: Boolean,
+        /** For Claude: a short description of the talk, e.g. "a Friday khutbah at a mosque in Malaysia". */
+        val talk: String = "",
+        /** For Claude: every line interpreted so far, oldest first (it reads the whole talk). */
+        val history: List<Turn> = emptyList(),
     ) {
         val joined: String get() = listOf(carry, malay).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
     }
@@ -102,9 +106,14 @@ class Translator(
         val id = "${choice.apiKey}|${choice.model}"
         if (id == claudeRejected || System.currentTimeMillis() < claudeCoolUntil) return null
         return try {
-            val raw = api.interpret(choice.apiKey, choice.model, SYSTEM_PROMPT, userPrompt(req, json = true), schema(req.target))
+            // Claude gets only a few lines of instruction and the whole talk so far, and works out the rest itself.
+            val result = ClaudeInterpreter(api).interpret(
+                choice.apiKey, choice.model, req.talk, req.target,
+                history = req.history.ifEmpty { req.previous },
+                carry = req.carry, malay = req.malay, holdBack = !req.finish,
+            )
             claudeProblem = null
-            parse(raw, req, choice.model)
+            result
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: ClaudeException) {

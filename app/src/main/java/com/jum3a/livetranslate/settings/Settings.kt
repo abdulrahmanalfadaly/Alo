@@ -127,6 +127,15 @@ data class AppSettings(
     val topic: String
         get() = talkType.topic + notes.trim().takeIf { it.isNotEmpty() }?.let { " Notes from the listener: $it" }.orEmpty()
 
+    /** Short description of the talk for Claude, which needs no more than this. */
+    val claudeTalk: String
+        get() = when (talkType) {
+            TalkType.KHUTBAH -> "the Friday khutbah (sermon) at a mosque in Malaysia"
+            TalkType.KULIAH -> "a religious talk (kuliah or ceramah) at a mosque in Malaysia"
+            TalkType.UNIVERSITY -> "a university lecture in Malaysia"
+            TalkType.GENERAL -> "a talk in Malaysia"
+        } + notes.trim().takeIf { it.isNotEmpty() }?.let { " (the listener notes: $it)" }.orEmpty()
+
     /** Vocabulary hint for Whisper. */
     val asrHint: String
         get() = (talkType.hint + " " + notes.trim()).trim()

@@ -187,12 +187,18 @@ class TranslatorTest {
 
     private class FakeClaude(vararg replies: () -> String) : ClaudeBackend {
         private val queue = replies.toMutableList()
-        val schemas = mutableListOf<JSONObject>()
+        val systems = mutableListOf<String>()
+        val cached = mutableListOf<String>()
+        val fresh = mutableListOf<String>()
         var calls = 0
-        override suspend fun interpret(apiKey: String, model: String, system: String, user: String, schema: JSONObject): String {
+        override suspend fun interpret(apiKey: String, model: String, system: String, user: String, schema: JSONObject): String =
+            throw AssertionError("the old JSON path should not be used")
+        override suspend fun complete(apiKey: String, model: String, system: String, cached: String, fresh: String, effort: String): ClaudeBackend.Reply {
             calls++
-            schemas += schema
-            return queue.removeAt(0)()
+            systems += system
+            this.cached += cached
+            this.fresh += fresh
+            return ClaudeBackend.Reply(queue.removeAt(0)())
         }
         override suspend fun checkKey(apiKey: String) = Unit
     }
@@ -202,14 +208,47 @@ class TranslatorTest {
     @Test
     fun `with a Claude key, Claude translates and Groq is not called`() = runBlocking {
         val groq = FakeBackend()
-        val claude = FakeClaude({ """{"malay":"a","english":"From Claude.","carry":""}""" })
+        val claude = FakeClaude({ "From Claude." })
         val t = Translator(groq, claude, sleep = {})
         val r = t.translate("k", models, request(), choice)
         assertEquals("From Claude.", r.english)
+        assertEquals("", r.carry)
         assertEquals("claude-opus-5-5", r.model)
         assertTrue(groq.calls.isEmpty())
-        assertEquals(listOf("malay", "english", "carry"), claude.schemas.single().getJSONArray("required").let { a -> (0 until a.length()).map { a.getString(it) } })
         assertNull(t.claudeProblem)
+    }
+
+    @Test
+    fun `Claude gets a short prompt, the whole talk so far and the new speech`() = runBlocking {
+        val claude = FakeClaude({ "x" })
+        val history = (1..50).map { Translator.Turn("Ayat $it.", "Line $it.", null) }
+        Translator(FakeBackend(), claude, sleep = {})
+            .translate("k", models, request(carry = "Sidang Jumaat").copy(talk = "the Friday khutbah", history = history), choice)
+        assertTrue(claude.systems.single().contains("giving the Friday khutbah"))
+        assertTrue(claude.systems.single().length < 800)
+        assertTrue(claude.cached.single().contains("English: Line 50."))
+        assertTrue(claude.cached.single().contains("Malay: Ayat 1.")) // whole talk while under 80 lines
+        assertTrue(claude.fresh.single().contains("Sidang Jumaat Rasulullah SAW bersabda"))
+        assertTrue(claude.fresh.single().contains(">>"))
+    }
+
+    @Test
+    fun `Claude can hold back an unfinished sentence`() = runBlocking {
+        val claude = FakeClaude({ "The Messenger of Allah ﷺ said there is no faith for one who has no trust.\n>> dan tidak ada" })
+        val r = Translator(FakeBackend(), claude, sleep = {}).translate("k", models, request(), choice)
+        assertEquals("The Messenger of Allah ﷺ said there is no faith for one who has no trust.", r.english)
+        assertEquals("dan tidak ada", r.carry)
+        assertEquals("Rasulullah SAW bersabda tidak ada iman bagi orang yang tidak ada amanah padanya", r.malay)
+    }
+
+    @Test
+    fun `Claude's English and Arabic paragraphs are split`() = runBlocking {
+        val claude = FakeClaude({ "There is no faith without trust.\n\nلا إيمان لمن لا أمانة له." })
+        val r = Translator(FakeBackend(), claude, sleep = {}).translate("k", models, request(TargetLang.BOTH, finish = true), choice)
+        assertEquals("There is no faith without trust.", r.english)
+        assertEquals("لا إيمان لمن لا أمانة له.", r.arabic)
+        assertTrue(claude.fresh.single().contains("English, then into Arabic"))
+        assertTrue(!claude.fresh.single().contains(">>")) // nothing held back at the end
     }
 
     @Test

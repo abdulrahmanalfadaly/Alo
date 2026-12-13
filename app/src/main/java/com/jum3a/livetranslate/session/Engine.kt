@@ -458,6 +458,8 @@ class Engine(
                     malay = asr,
                     target = s.target,
                     finish = !inOrder,
+                    talk = s.claudeTalk,
+                    history = if (s.claudeKey.isBlank()) emptyList() else recentTurns(before = id, count = Int.MAX_VALUE),
                 ),
                 claudeChoice(s),
             )
@@ -517,6 +519,8 @@ class Engine(
                     malay = text,
                     target = s.target,
                     finish = true,
+                    talk = s.claudeTalk,
+                    history = if (s.claudeKey.isBlank()) emptyList() else recentTurns(before = Long.MAX_VALUE, count = Int.MAX_VALUE),
                 ),
                 claudeChoice(s),
             )

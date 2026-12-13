@@ -14,6 +14,7 @@ import com.anthropic.errors.RateLimitException
 import com.anthropic.errors.UnauthorizedException
 import com.anthropic.models.beta.AnthropicBeta
 import com.anthropic.models.beta.messages.BetaCacheControlEphemeral
+import com.anthropic.models.beta.messages.BetaContentBlockParam
 import com.anthropic.models.beta.messages.BetaJsonOutputFormat
 import com.anthropic.models.beta.messages.BetaOutputConfig
 import com.anthropic.models.beta.messages.BetaStopReason
@@ -37,8 +38,23 @@ interface ClaudeBackend {
     /** One interpretation request; returns the JSON text the model produced. */
     suspend fun interpret(apiKey: String, model: String, system: String, user: String, schema: JSONObject): String
 
+    /**
+     * Plain-text request. [cached] is the part that only grows (the talk so far) and is cached;
+     * [fresh] is the new part. Effort: "low", "medium" or "high".
+     */
+    suspend fun complete(apiKey: String, model: String, system: String, cached: String, fresh: String, effort: String): Reply =
+        throw UnsupportedOperationException()
+
     /** Checks the key without spending tokens (lists the models). */
     suspend fun checkKey(apiKey: String)
+
+    class Reply(
+        val text: String,
+        val inputTokens: Long = 0,
+        val cacheReadTokens: Long = 0,
+        val cacheWriteTokens: Long = 0,
+        val outputTokens: Long = 0,
+    )
 }
 
 /** Claude API via Anthropic's official Java SDK. Used only when the user adds their own Claude key. */
@@ -97,6 +113,52 @@ class ClaudeClient : ClaudeBackend {
             throw ClaudeException(ClaudeException.Kind.REFUSED, "Claude declined this passage")
         }
         message.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString("")
+    }
+
+    override suspend fun complete(
+        apiKey: String,
+        model: String,
+        system: String,
+        cached: String,
+        fresh: String,
+        effort: String,
+    ): ClaudeBackend.Reply = withContext(Dispatchers.IO) {
+        val cache = BetaCacheControlEphemeral.builder().build()
+        val params = MessageCreateParams.builder()
+            .model(model)
+            .maxTokens(16000L)
+            .systemOfBetaTextBlockParams(listOf(BetaTextBlockParam.builder().text(system).cacheControl(cache).build()))
+            .addUserMessageOfContentBlockParams(
+                listOf(
+                    // The talk so far only ever grows at the end, so it is served from the cache.
+                    BetaContentBlockParam.ofText(BetaTextBlockParam.builder().text(cached).cacheControl(cache).build()),
+                    BetaContentBlockParam.ofText(fresh),
+                ),
+            )
+            .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.of(effort)).build())
+            .apply {
+                if (hasServerFallback(model)) {
+                    fallbacksDefault()
+                    addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01)
+                }
+            }
+            .build()
+        val message = try {
+            client(apiKey).beta().messages().create(params)
+        } catch (e: Exception) {
+            throw classify(e)
+        }
+        if (message.stopReason().orElse(null) == BetaStopReason.REFUSAL) {
+            throw ClaudeException(ClaudeException.Kind.REFUSED, "Claude declined this passage")
+        }
+        val usage = message.usage()
+        ClaudeBackend.Reply(
+            text = message.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString(""),
+            inputTokens = usage.inputTokens(),
+            cacheReadTokens = usage.cacheReadInputTokens().orElse(0L),
+            cacheWriteTokens = usage.cacheCreationInputTokens().orElse(0L),
+            outputTokens = usage.outputTokens(),
+        )
     }
 
     override suspend fun checkKey(apiKey: String) = withContext(Dispatchers.IO) {
