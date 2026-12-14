@@ -6,7 +6,9 @@
 # either in the project folder or in -KeyDir.
 param(
     [string]$Repo = "abdulrahmanalfadaly/jum3a-translator",
-    [string]$KeyDir = "$env:USERPROFILE\Jum3a-signing-key"
+    [string]$KeyDir = "$env:USERPROFILE\Jum3a-signing-key",
+    # The release notes are this commit's message (the latest commit by default).
+    [string]$NotesCommit = "HEAD"
 )
 # Not "Stop": in Windows PowerShell 5.1 that turns any stderr line from git/gh/gradle into a crash.
 $ErrorActionPreference = "Continue"
@@ -32,12 +34,15 @@ if (-not (Test-Path $store)) { Fail "Keystore file not found: $store" }
 # 3. Build number (hidden, orders releases) and version (what people see).
 $json = gh release list --repo $Repo --limit 200 --json tagName,name
 if ($LASTEXITCODE -ne 0) { Fail "Couldn't read the releases from GitHub. Run 'gh auth status'." }
-$releases = @($json | ConvertFrom-Json)
-$numbers = @($releases | ForEach-Object { if ($_.tagName -match '(\d+)$') { [int]$Matches[1] } })
+# Windows PowerShell 5.1 returns a JSON array as one object: unroll it into its items.
+$parsed = ($json -join "`n") | ConvertFrom-Json
+$releases = @($parsed | ForEach-Object { $_ })
+$numbers = @($releases | ForEach-Object { $m = [regex]::Match([string]$_.tagName, '(\d+)$'); if ($m.Success) { [int]$m.Value } })
+if ($releases.Count -gt 0 -and $numbers.Count -eq 0) { Fail "Couldn't read the build numbers of the existing releases." }
 $build = 1 + [int](($numbers | Measure-Object -Maximum).Maximum)
 $base = ((Get-Content gradle.properties | Where-Object { $_ -match '^appVersion=' }) -replace '^appVersion=', '').Trim()
 if (-not $base) { $base = "1.0" }
-$names = @($releases | ForEach-Object { $_.name })
+$names = @($releases | ForEach-Object { [string]$_.name })
 $version = $base
 $n = 0
 while ($names -contains "Version $version") { $n++; $version = "$base.$n" }
@@ -52,12 +57,14 @@ $env:SIGNING_STORE_PASSWORD = $props['storePassword']
 $env:SIGNING_KEY_ALIAS = $props['keyAlias']
 $env:SIGNING_KEY_PASSWORD = $props['keyPassword']
 $env:CI = "true" # makes the build refuse to fall back to a debug key, which phones couldn't update from
+$t = Get-Date
 & .\gradlew.bat testDebugUnitTest assembleRelease --console=plain -q
 $ok = $LASTEXITCODE -eq 0
 foreach ($v in 'SIGNING_STORE_FILE', 'SIGNING_STORE_PASSWORD', 'SIGNING_KEY_ALIAS', 'SIGNING_KEY_PASSWORD', 'CI') {
     Remove-Item "Env:$v" -ErrorAction SilentlyContinue
 }
 if (-not $ok) { Fail "Build or tests failed. Nothing was published." }
+Write-Host "Built and tested in $([int]((Get-Date) - $t).TotalSeconds)s." -ForegroundColor Cyan
 
 $apk = @(
     (Join-Path $env:USERPROFILE ".gradle-builds\Jum3aTranslate\app\outputs\apk\release\app-release.apk"),
@@ -73,12 +80,15 @@ New-Item -ItemType Directory -Force $tmp | Out-Null
 $asset = Join-Path $tmp "Jum3aTranslate-$version.apk"
 Copy-Item $apk $asset -Force
 $notes = Join-Path $tmp "notes.txt"
-[IO.File]::WriteAllText($notes, ((git log -1 --pretty=%B) -join "`n"), (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText($notes, ((git log -1 --pretty=%B $NotesCommit) -join "`n"), (New-Object Text.UTF8Encoding $false))
+$t = Get-Date
 gh release create "v$version-build$build" $asset --repo $Repo --title "Version $version" --notes-file $notes --target $sha
 if ($LASTEXITCODE -ne 0) { Fail "Publishing the release failed." }
+Write-Host "Uploaded in $([int]((Get-Date) - $t).TotalSeconds)s." -ForegroundColor Cyan
 
 # 6. Keep only the 15 newest releases.
-$all = @(gh release list --repo $Repo --limit 200 --json tagName,createdAt | ConvertFrom-Json | Sort-Object createdAt -Descending)
+$parsed = ((gh release list --repo $Repo --limit 200 --json tagName,createdAt) -join "`n") | ConvertFrom-Json
+$all = @($parsed | ForEach-Object { $_ } | Sort-Object createdAt -Descending)
 $all | Select-Object -Skip 15 | ForEach-Object { gh release delete $_.tagName --repo $Repo --cleanup-tag --yes | Out-Null }
 
 $took = [int]((Get-Date) - $started).TotalSeconds
