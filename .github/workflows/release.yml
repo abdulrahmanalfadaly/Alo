@@ -59,8 +59,18 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
 
-      # Unit tests run first: a failing build is never published to phones.
-      - name: Test and build release APK
+      # GitHub's machine has 16 GB; Gradle's default 3 GB makes the shrinking step (R8) crawl.
+      # The runner's own gradle.properties overrides the project's for this build only.
+      - name: Give Gradle more memory
+        run: |
+          mkdir -p "$GRADLE_USER_HOME"
+          {
+            echo "org.gradle.jvmargs=-Xmx6g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+            echo "kotlin.daemon.jvmargs=-Xmx3g"
+          } >> "$GRADLE_USER_HOME/gradle.properties"
+
+      # The unit tests run on the PC before every push, so GitHub only builds the release APK.
+      - name: Build release APK
         env:
           BUILD_NUMBER: ${{ env.BUILD }}
           APP_VERSION: ${{ env.APP_VERSION }}
@@ -70,7 +80,7 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleRelease --stacktrace
+          ./gradlew assembleRelease --stacktrace
 
       - name: Publish release
         env:

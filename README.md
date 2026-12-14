@@ -71,7 +71,8 @@ edit code → raise appVersion → git push → GitHub Actions builds "Version 2
 - Local build: `./gradlew assembleRelease` (uses Android Studio's bundled JDK as `JAVA_HOME`).
   Because this folder is in OneDrive, which locks files mid-build, build output goes to
   `~/.gradle-builds/Jum3aTranslate/` instead of `app/build/`.
-- CI runs the unit tests before building, so a failing change is never published to phones.
+- Run `./gradlew testDebugUnitTest` before pushing: GitHub only builds the release (faster), it
+  doesn't run the tests.
 
 ## Code map
 
