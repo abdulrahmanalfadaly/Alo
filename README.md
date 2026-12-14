@@ -51,11 +51,14 @@ Check your own key's limits at console.groq.com → Settings → Limits.
 ## Development loop
 
 ```
-edit code → git push → GitHub Actions builds "build-N" → phone: Update → Install
+edit code → raise appVersion → git push → GitHub Actions builds "Version 2.x" → phone: Update → Install
 ```
 
-- Workflow: `.github/workflows/release.yml`. Build number = `run_number + 1` (it becomes the
-  Android versionCode, so newer builds always install over older ones).
+- Version people see: `appVersion` in `gradle.properties` (2.3 for new features, 2.2.1 for fixes).
+  If that version was already released, CI adds .1, .2… so two releases never share a name.
+- Workflow: `.github/workflows/release.yml`. Build number = `run_number + 1`: hidden, it is the
+  Android versionCode (newer builds always install over older ones) and ends the release tag
+  (`v2.2-build11`), which installed apps read to see whether a release is newer.
 - The APK is signed with the key in `keystore/` (git-ignored). GitHub holds a copy in the repo
   secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
   **Back up `keystore/` and `keystore.properties`** — if the key is lost, the phone can't install

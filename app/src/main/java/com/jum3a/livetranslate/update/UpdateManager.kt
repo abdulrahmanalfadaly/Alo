@@ -19,7 +19,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 
-data class Release(val build: Int, val title: String, val notes: String, val apkUrl: String, val size: Long)
+data class Release(val build: Int, val title: String, val notes: String, val apkUrl: String, val size: Long) {
+    /** The version people see ("2.2"), from the release title "Version 2.2"; older releases only had a build number. */
+    val version: String get() = Regex("\\d+(\\.\\d+)+").find(title)?.value ?: "build $build"
+}
 
 sealed interface UpdateState {
     data object Idle : UpdateState

@@ -14,7 +14,9 @@ fun signingValue(propKey: String, envKey: String): String? =
     System.getenv(envKey)?.takeIf { it.isNotBlank() } ?: keystoreProps.getProperty(propKey)
 
 val isCi = System.getenv("CI") == "true"
+// buildNumber only orders releases for Android and the updater; people see appVersion.
 val buildNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 1
+val appVersion = System.getenv("APP_VERSION")?.takeIf { it.isNotBlank() } ?: (findProperty("appVersion") as String?) ?: "1.0"
 val updateRepo = System.getenv("GITHUB_REPOSITORY")
     ?: (findProperty("updateRepo") as String?)
     ?: "abdulrahmanalfadaly/jum3a-translator"
@@ -28,7 +30,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = buildNumber
-        versionName = "1.0.$buildNumber"
+        versionName = appVersion
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
     }
 

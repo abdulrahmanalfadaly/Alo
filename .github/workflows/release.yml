@@ -30,9 +30,21 @@ jobs:
       # v5 on purpose: v6 makes its caching part proprietary with separate terms of use.
       - uses: gradle/actions/setup-gradle@v5
 
-      # Build number = run number + 1, so CI builds always outrank a local "build 1" APK.
-      - name: Set build number
-        run: echo "BUILD=$((GITHUB_RUN_NUMBER + 1))" >> "$GITHUB_ENV"
+      # Build number = run number + 1, so CI builds always outrank a local "build 1" APK. It only
+      # orders releases; the version people see is appVersion from gradle.properties. If that
+      # version was already released, .1, .2… is added so two releases never share a name.
+      - name: Set build number and version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "BUILD=$((GITHUB_RUN_NUMBER + 1))" >> "$GITHUB_ENV"
+          BASE=$(grep -E '^appVersion=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')
+          [ -n "$BASE" ] || BASE="1.0"
+          EXISTING=$(gh release list --limit 200 --json name --jq '.[].name')
+          VERSION="$BASE"; n=0
+          while printf '%s\n' "$EXISTING" | grep -qxF "Version $VERSION"; do n=$((n+1)); VERSION="$BASE.$n"; done
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Version $VERSION (build $((GITHUB_RUN_NUMBER + 1)))"
 
       - name: Restore signing key
         env:
@@ -47,6 +59,7 @@ jobs:
       - name: Test and build release APK
         env:
           BUILD_NUMBER: ${{ env.BUILD }}
+          APP_VERSION: ${{ env.APP_VERSION }}
           SIGNING_STORE_FILE: ${{ runner.temp }}/release.jks
           SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -59,11 +72,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK="Jum3aTranslate-build${BUILD}.apk"
+          APK="Jum3aTranslate-${APP_VERSION}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK"
           git log -1 --pretty=%B > notes.txt
-          gh release create "build-${BUILD}" "$APK" \
-            --title "Build ${BUILD}" \
+          # The tag must end in the build number: installed apps read it to see if a release is newer.
+          gh release create "v${APP_VERSION}-build${BUILD}" "$APK" \
+            --title "Version ${APP_VERSION}" \
             --notes-file notes.txt \
             --target "${GITHUB_SHA}"
 

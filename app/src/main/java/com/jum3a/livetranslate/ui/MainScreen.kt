@@ -451,7 +451,7 @@ private fun UpdateBanner(update: UpdateState) {
     val mgr = Graph.updates
     when (update) {
         is UpdateState.Available -> BannerCard {
-            Text("Update available — build ${update.release.build}", fontWeight = FontWeight.SemiBold)
+            Text("Update available — version ${update.release.version}", fontWeight = FontWeight.SemiBold)
             if (update.release.notes.isNotBlank()) {
                 Text(
                     update.release.notes.lines().first().take(160),
@@ -465,12 +465,12 @@ private fun UpdateBanner(update: UpdateState) {
             }
         }
         is UpdateState.Downloading -> BannerCard {
-            Text("Downloading build ${update.release.build}… ${(update.progress * 100).toInt()}%")
+            Text("Downloading version ${update.release.version}… ${(update.progress * 100).toInt()}%")
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(progress = { update.progress }, modifier = Modifier.fillMaxWidth())
         }
         is UpdateState.Ready -> BannerCard {
-            Text("Build ${update.release.build} is ready to install", fontWeight = FontWeight.SemiBold)
+            Text("Version ${update.release.version} is ready to install", fontWeight = FontWeight.SemiBold)
             if (!context.packageManager.canRequestPackageInstalls()) {
                 Text(
                     "First time only: Android will ask you to allow installs from Jum3a Translate. " +

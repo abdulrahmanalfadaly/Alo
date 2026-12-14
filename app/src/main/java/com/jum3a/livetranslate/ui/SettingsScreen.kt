@@ -500,11 +500,11 @@ private fun UpdatesCard(s: AppSettings, store: SettingsStore) {
     SettingsCard("Updates") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Build ${BuildConfig.VERSION_CODE}", style = MaterialTheme.typography.bodyLarge)
+                Text("Version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyLarge)
                 val label = when (val u = update) {
                     is UpdateState.Checking -> "Checking…"
                     is UpdateState.UpToDate -> "Up to date"
-                    is UpdateState.Available -> "Build ${u.release.build} is available"
+                    is UpdateState.Available -> "Version ${u.release.version} is available"
                     is UpdateState.Downloading -> "Downloading ${(u.progress * 100).roundToInt()}%"
                     is UpdateState.Ready -> "Ready to install"
                     is UpdateState.Failed -> u.message
