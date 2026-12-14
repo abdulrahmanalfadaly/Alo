@@ -77,7 +77,7 @@ git push -q origin main
 if ($LASTEXITCODE -ne 0) { Fail "git push failed. Nothing was published." }
 $tmp = Join-Path $env:TEMP "jum3a-release"
 New-Item -ItemType Directory -Force $tmp | Out-Null
-$asset = Join-Path $tmp "Jum3aTranslate-$version.apk"
+$asset = Join-Path $tmp "Alo-$version.apk"
 Copy-Item $apk $asset -Force
 $notes = Join-Path $tmp "notes.txt"
 [IO.File]::WriteAllText($notes, ((git log -1 --pretty=%B $NotesCommit) -join "`n"), (New-Object Text.UTF8Encoding $false))

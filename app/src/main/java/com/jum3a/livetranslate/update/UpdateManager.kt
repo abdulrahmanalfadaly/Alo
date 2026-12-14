@@ -77,7 +77,7 @@ class UpdateManager(private val app: Context, private val http: OkHttpClient) {
             _state.value = UpdateState.Downloading(release, 0f)
             try {
                 val dir = File(app.cacheDir, "updates").apply { mkdirs() }
-                val target = File(dir, "jum3a-build-${release.build}.apk")
+                val target = File(dir, "alo-build-${release.build}.apk")
                 val partial = File(dir, "${target.name}.part")
                 http.newCall(Request.Builder().url(release.apkUrl).build()).execute().use { resp ->
                     if (!resp.isSuccessful) throw IOException("Download failed (HTTP ${resp.code})")

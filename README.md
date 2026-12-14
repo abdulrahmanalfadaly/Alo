@@ -1,4 +1,4 @@
-# Jum3a Translate
+# Alo
 
 Live **Malay → English** translation for Android, built for sitting in a Friday khutbah or a Malay lecture
 and following along in English.

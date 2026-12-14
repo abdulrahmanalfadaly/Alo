@@ -212,7 +212,7 @@ class Engine(
 
     fun exportText(): String = buildString {
         val time = SimpleDateFormat("HH:mm:ss", Locale.US)
-        appendLine("Jum3a Translate — ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())}")
+        appendLine("Alo — ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())}")
         appendLine()
         for (e in _state.value.entries) {
             if (e.source == null && !e.hasTranslation) continue

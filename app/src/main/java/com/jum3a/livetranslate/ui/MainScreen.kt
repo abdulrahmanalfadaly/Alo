@@ -149,7 +149,7 @@ fun MainScreen(onOpenSettings: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(30.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text("Jum3a Translate")
+                        Text("Alo")
                     }
                 },
                 actions = {
@@ -512,7 +512,7 @@ private fun UpdateBanner(update: UpdateState) {
             Text("Version ${update.release.version} is ready to install", fontWeight = FontWeight.SemiBold)
             if (!context.packageManager.canRequestPackageInstalls()) {
                 Text(
-                    "First time only: Android will ask you to allow installs from Jum3a Translate. " +
+                    "First time only: Android will ask you to allow installs from Alo. " +
                         "Turn it on, come back, and tap Install again.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),

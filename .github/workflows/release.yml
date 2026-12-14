@@ -86,7 +86,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK="Jum3aTranslate-${APP_VERSION}.apk"
+          APK="Alo-${APP_VERSION}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$APK"
           git log -1 --pretty=%B > notes.txt
           # The tag must end in the build number: installed apps read it to see if a release is newer.

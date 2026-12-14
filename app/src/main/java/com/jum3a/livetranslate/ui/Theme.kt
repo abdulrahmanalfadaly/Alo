@@ -80,7 +80,7 @@ private val Type = Typography().let { t ->
 }
 
 @Composable
-fun Jum3aTheme(content: @Composable () -> Unit) {
+fun AloTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = Scheme, typography = Type, content = content)
 }
 

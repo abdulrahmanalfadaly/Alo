@@ -622,7 +622,7 @@ private fun Footer() {
         Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(40.dp))
         Spacer(Modifier.height(6.dp))
         Text(
-            "Jum3a Translate · v${BuildConfig.VERSION_NAME}",
+            "Alo · v${BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
         )

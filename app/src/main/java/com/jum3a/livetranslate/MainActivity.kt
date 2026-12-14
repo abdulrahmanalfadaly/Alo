@@ -11,7 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import com.jum3a.livetranslate.ui.Jum3aTheme
+import com.jum3a.livetranslate.ui.AloTheme
 import com.jum3a.livetranslate.ui.MainScreen
 import com.jum3a.livetranslate.ui.SettingsScreen
 
@@ -23,7 +23,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         setContent {
-            Jum3aTheme {
+            AloTheme {
                 var showSettings by rememberSaveable { mutableStateOf(false) }
                 if (showSettings) {
                     BackHandler { showSettings = false }
