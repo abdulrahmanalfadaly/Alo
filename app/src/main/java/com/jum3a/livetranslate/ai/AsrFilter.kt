@@ -44,10 +44,54 @@ object AsrFilter {
             val n = normalize(p)
             n.isNotEmpty() && !isJunk(n) && !(n.length > 12 && normPrompt.contains(n)) // echoed prompt
         }
-        val text = kept.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+        var text = kept.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+        text = collapseRepeats(stripPromptOverlap(text, prompt))
         if (text.count { it.isLetter() } < 2) return ""
         return text
     }
+
+    /**
+     * Whisper sometimes writes a phrase twice in a row ("A B C A B C") when it was said once.
+     * Keeps one copy of any back-to-back repeat of three words or more.
+     */
+    internal fun collapseRepeats(text: String): String {
+        val words = text.split(' ').filter { it.isNotEmpty() }.toMutableList()
+        var changed = true
+        while (changed) {
+            changed = false
+            search@ for (len in words.size / 2 downTo MIN_REPEAT_WORDS) {
+                for (i in 0..words.size - 2 * len) {
+                    if ((0 until len).all { key(words[i + it]) == key(words[i + len + it]) }) {
+                        repeat(len) { words.removeAt(i + len) }
+                        changed = true
+                        break@search
+                    }
+                }
+            }
+        }
+        return words.joinToString(" ")
+    }
+
+    /**
+     * Whisper is given the end of the previous chunk as a prompt and sometimes starts its answer by
+     * repeating it. Drops a start of the text that repeats the end of the prompt (four words or more).
+     */
+    internal fun stripPromptOverlap(text: String, prompt: String?): String {
+        if (prompt.isNullOrBlank()) return text
+        val words = text.split(' ').filter { it.isNotEmpty() }
+        val tail = prompt.split(' ').filter { it.isNotEmpty() }.takeLast(40).map(::key)
+        for (len in minOf(words.size - 1, tail.size) downTo MIN_OVERLAP_WORDS) {
+            if ((0 until len).all { key(words[it]) == tail[tail.size - len + it] }) {
+                return words.drop(len).joinToString(" ")
+            }
+        }
+        return text
+    }
+
+    private fun key(word: String) = word.lowercase().trim { !it.isLetterOrDigit() }
+
+    private const val MIN_REPEAT_WORDS = 3
+    private const val MIN_OVERLAP_WORDS = 4
 
     private fun normalize(s: String): String =
         s.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()

@@ -74,8 +74,13 @@ class Translator(
         /** Unfinished speech held back, to be completed with the next chunk. */
         val carry: String,
         val model: String,
+        /** Claude's corrected translation of the previous line (first language), if it changed it. */
+        val revised: String? = null,
+        /** Claude's corrected translation of the previous line (second language), if it changed it. */
+        val revised2: String? = null,
     ) {
         val isEmpty: Boolean get() = text.isNullOrBlank() && text2.isNullOrBlank()
+        val revisesPrevious: Boolean get() = !revised.isNullOrBlank() || !revised2.isNullOrBlank()
     }
 
     private val deadModels: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -111,7 +116,9 @@ class Translator(
             val result = ClaudeInterpreter(api).interpret(
                 choice.apiKey, choice.model, req.setting, req.from, req.targets,
                 history = req.history.ifEmpty { req.previous },
-                carry = req.carry, speech = req.speech, holdBack = !req.finish,
+                carry = req.carry, speech = req.speech,
+                // A retry of an older line is translated on its own: the line before it isn't "previous".
+                revise = !req.finish,
             )
             claudeProblem = null
             result

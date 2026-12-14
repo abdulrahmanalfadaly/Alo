@@ -8,6 +8,8 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -18,6 +20,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -234,17 +237,45 @@ private fun EntryItem(e: Entry, settings: AppSettings) {
     val colors = MaterialTheme.colorScheme
     val time = remember(e.time) { SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(e.time)) }
     val targets = settings.targets
-    Column(Modifier.fillMaxWidth()) {
-        Text(
-            listOfNotNull(time, e.lang).joinToString(" · "),
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.onSurfaceVariant.copy(alpha = 0.55f),
-        )
+
+    // When Claude rewrites this line, it glows gold for a moment so the change is easy to see.
+    val glow = remember { Animatable(0f) }
+    var shownEdits by remember { mutableStateOf(e.edits) }
+    LaunchedEffect(e.edits) {
+        if (e.edits > shownEdits) {
+            shownEdits = e.edits
+            glow.snapTo(1f)
+            glow.animateTo(0f, tween(1800))
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Gold.copy(alpha = 0.22f * glow.value))
+            .border(1.dp, Gold.copy(alpha = 0.7f * glow.value), RoundedCornerShape(12.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                listOfNotNull(time, e.lang).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant.copy(alpha = 0.55f),
+            )
+            if (e.edits > 0) {
+                Text(
+                    "  ✎ updated",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Gold.copy(alpha = 0.5f + 0.5f * glow.value),
+                )
+            }
+        }
         Spacer(Modifier.height(2.dp))
-        e.text?.let { TranslationText(it, targets.first().rtl, scale) }
+        e.text?.let { Crossfade(it, animationSpec = tween(500), label = "text") { t -> TranslationText(t, targets.first().rtl, scale) } }
         e.text2?.let {
             if (e.text != null) Spacer(Modifier.height(6.dp))
-            TranslationText(it, targets.getOrNull(1)?.rtl ?: false, scale)
+            Crossfade(it, animationSpec = tween(500), label = "text2") { t -> TranslationText(t, targets.getOrNull(1)?.rtl ?: false, scale) }
         }
         if (!e.hasTranslation && e.status != EntryStatus.FAILED) {
             Text(

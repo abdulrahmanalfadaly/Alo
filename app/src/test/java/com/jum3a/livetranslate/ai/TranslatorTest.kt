@@ -194,10 +194,10 @@ class TranslatorTest {
         var calls = 0
         override suspend fun interpret(apiKey: String, model: String, system: String, user: String, schema: JSONObject): String =
             throw AssertionError("the old JSON path should not be used")
-        override suspend fun complete(apiKey: String, model: String, system: String, cached: String, fresh: String, effort: String): ClaudeBackend.Reply {
+        override suspend fun complete(apiKey: String, model: String, system: String, cached: List<String>, fresh: String, effort: String): ClaudeBackend.Reply {
             calls++
             systems += system
-            this.cached += cached
+            this.cached += cached.joinToString("")
             this.fresh += fresh
             return ClaudeBackend.Reply(queue.removeAt(0)())
         }
@@ -209,7 +209,7 @@ class TranslatorTest {
     @Test
     fun `with a Claude key, Claude translates and Groq is not called`() = runBlocking {
         val groq = FakeBackend()
-        val claude = FakeClaude({ "From Claude." })
+        val claude = FakeClaude({ "<new>From Claude.</new>" })
         val t = Translator(groq, claude, sleep = {})
         val r = t.translate("k", models, request(), choice)
         assertEquals("From Claude.", r.text)
@@ -228,29 +228,43 @@ class TranslatorTest {
         assertTrue(claude.systems.single().contains("speaking in Malay"))
         assertTrue(claude.systems.single().contains("It is the Friday khutbah."))
         assertTrue(claude.systems.single().length < 800)
-        assertTrue(claude.cached.single().contains("English: Line 50."))
+        assertTrue(claude.cached.single().contains("English: Line 49."))
         assertTrue(claude.cached.single().contains("Said: Ayat 1.")) // whole talk while under 80 lines
+        assertTrue(!claude.cached.single().contains("Line 50.")) // the previous piece is sent separately
+        assertTrue(claude.fresh.single().contains("Previous piece:\nSaid: Ayat 50.\nEnglish: Line 50."))
         assertTrue(claude.fresh.single().contains("Sidang Jumaat Rasulullah SAW bersabda"))
-        assertTrue(claude.fresh.single().contains(">>"))
+        assertTrue(claude.fresh.single().contains("<previous>"))
     }
 
     @Test
-    fun `Claude can hold back an unfinished sentence`() = runBlocking {
-        val claude = FakeClaude({ "The Messenger of Allah ﷺ said there is no faith for one who has no trust.\n>> dan tidak ada" })
+    fun `Claude translates at once and may rewrite the previous line`() = runBlocking {
+        val claude = FakeClaude({
+            "<previous>The Messenger of Allah ﷺ said there is no faith for one who has no trust.</previous>\n<new>And there is no religion for one who doesn't keep his promises.</new>"
+        })
         val r = Translator(FakeBackend(), claude, sleep = {}).translate("k", models, request(), choice)
-        assertEquals("The Messenger of Allah ﷺ said there is no faith for one who has no trust.", r.text)
-        assertEquals("dan tidak ada", r.carry)
-        assertEquals("Rasulullah SAW bersabda tidak ada iman bagi orang yang tidak ada amanah padanya", r.source)
+        assertEquals("And there is no religion for one who doesn't keep his promises.", r.text)
+        assertEquals("The Messenger of Allah ﷺ said there is no faith for one who has no trust.", r.revised)
+        assertEquals("", r.carry) // nothing is held back any more
+        assertTrue(r.source.endsWith("dan tidak ada"))
+    }
+
+    @Test
+    fun `Claude may fold the new speech into the previous line`() = runBlocking {
+        val claude = FakeClaude({ "<previous>The whole sentence.</previous><new></new>" })
+        val r = Translator(FakeBackend(), claude, sleep = {}).translate("k", models, request(), choice)
+        assertTrue(r.isEmpty)
+        assertTrue(r.revisesPrevious)
+        assertTrue(r.source.isNotEmpty())
     }
 
     @Test
     fun `Claude's two translations are split`() = runBlocking {
-        val claude = FakeClaude({ "There is no faith without trust.\n---\nلا إيمان لمن لا أمانة له." })
+        val claude = FakeClaude({ "<new>There is no faith without trust.</new>\n<new2>لا إيمان لمن لا أمانة له.</new2>" })
         val r = Translator(FakeBackend(), claude, sleep = {}).translate("k", models, request(listOf("English", "Arabic"), finish = true), choice)
         assertEquals("There is no faith without trust.", r.text)
         assertEquals("لا إيمان لمن لا أمانة له.", r.text2)
-        assertTrue(claude.fresh.single().contains("into English, then write a line with only ---"))
-        assertTrue(!claude.fresh.single().contains(">>")) // nothing held back at the end
+        assertTrue(claude.fresh.single().contains("<new2>Arabic translation</new2>"))
+        assertTrue(!claude.fresh.single().contains("<previous>")) // a finishing retry doesn't rewrite other lines
     }
 
     @Test

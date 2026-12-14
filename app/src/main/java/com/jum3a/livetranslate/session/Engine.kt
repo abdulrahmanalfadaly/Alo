@@ -68,6 +68,8 @@ data class Entry(
     val text2: String? = null,
     /** The spoken language Whisper detected (name), when it was detected. */
     val lang: String? = null,
+    /** How many times the translation was rewritten after it was first shown (the screen flashes it). */
+    val edits: Int = 0,
     val status: EntryStatus = EntryStatus.QUEUED,
     val error: String? = null,
 ) {
@@ -131,6 +133,10 @@ class Engine(
     private val asrDead: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     @Volatile private var lastSpeech = ""
+    /** Recent languages Whisper detected on its own (codes), newest last. */
+    private val detected = ArrayDeque<String>()
+    /** Chunks recognised since the language was last checked. */
+    private var sinceCheck = 0
     @Volatile private var transcriptFile: File? = null
 
     // Interpreter memory (only touched by the translation worker, apart from clear()).
@@ -173,6 +179,7 @@ class Engine(
     fun clear() {
         audio.clear()
         lastSpeech = ""
+        synchronized(detected) { detected.clear() }
         carry = ""
         summaryJob?.cancel()
         summary = ""
@@ -399,7 +406,8 @@ class Engine(
             updateEntry(id) { it.copy(status = EntryStatus.TRANSCRIBING, error = null) }
             try {
                 val prompt = whisperPrompt(s)
-                val result = transcribe(s, wav, prompt)
+                val asrLanguage = s.fromLanguage?.code ?: autoLanguage()
+                val result = transcribe(s, wav, prompt, asrLanguage)
                 audio.remove(id)
                 val text = AsrFilter.clean(result, prompt)
                 if (text.isBlank()) {
@@ -407,7 +415,16 @@ class Engine(
                     continue
                 }
                 lastSpeech = text
-                val lang = if (s.fromLanguage == null) Languages.byName(result.language)?.name else null
+                val lang = if (s.fromLanguage == null) {
+                    (Languages.byName(result.language) ?: Languages.find(asrLanguage))?.also { l ->
+                        if (asrLanguage == null) synchronized(detected) {
+                            detected.addLast(l.code)
+                            while (detected.size > 3) detected.removeFirst()
+                        }
+                    }?.name
+                } else {
+                    null
+                }
                 updateEntry(id) { it.copy(asr = text, source = text, lang = lang, status = EntryStatus.TRANSLATING) }
                 mtQueue.send(id)
             } catch (e: CancellationException) {
@@ -451,6 +468,8 @@ class Engine(
         val s = settings.value
         val inOrder = id > lastMtId // retries of older lines are translated on their own
         val carryIn = if (inOrder) carry else ""
+        // The line Claude may rewrite now that it hears what came next.
+        val previous = if (inOrder) lastTranslated(before = id) else null
         updateEntry(id) { it.copy(status = EntryStatus.TRANSLATING, error = null) }
         try {
             val r = translator.translate(
@@ -483,8 +502,19 @@ class Engine(
                 }
             }
             lastSpeech = "${r.source} ${r.carry}".trim().ifBlank { lastSpeech }
+            if (previous != null && r.revisesPrevious) {
+                updateEntry(previous.id) {
+                    it.copy(
+                        text = r.revised ?: it.text,
+                        text2 = r.revised2 ?: it.text2,
+                        // Everything went into the previous line: its original text grows too.
+                        source = if (r.isEmpty) join(it.source, r.source.ifBlank { asr }) else it.source,
+                        edits = it.edits + 1,
+                    )
+                }
+            }
             if (r.isEmpty) {
-                removeEntry(id) // noise, or the whole chunk is held back to finish the sentence next time
+                removeEntry(id) // noise, merged into the previous line, or held back to finish the sentence next time
             } else {
                 updateEntry(id) {
                     it.copy(source = r.source.ifBlank { asr }, text = r.text, text2 = r.text2, status = EntryStatus.DONE)
@@ -577,6 +607,25 @@ class Engine(
             .takeLast(count)
             .map { Translator.Turn(it.source.orEmpty(), it.text, it.text2) }
 
+    private fun lastTranslated(before: Long): Entry? =
+        _state.value.entries.lastOrNull { it.id < before && it.status == EntryStatus.DONE && it.hasTranslation }
+
+    /**
+     * With "Detect language", Whisper guesses the language of every chunk, and on a short chunk it
+     * sometimes guesses wrong. Once two guesses in a row agree, that language is used, and every few
+     * chunks Whisper guesses again so a change of language is still noticed.
+     */
+    private fun autoLanguage(): String? = synchronized(detected) {
+        val last = detected.takeLast(2)
+        val locked = last.size == 2 && last[0] == last[1]
+        if (!locked || ++sinceCheck >= RECHECK_EVERY) {
+            sinceCheck = 0
+            null
+        } else {
+            last[1]
+        }
+    }
+
     private fun lastDoneId(before: Long): Long =
         _state.value.entries.lastOrNull { it.id < before && it.status == EntryStatus.DONE }?.id ?: 0L
 
@@ -587,8 +636,7 @@ class Engine(
      * Speech recognition with automatic fallback: if the main Whisper model hits its free limit,
      * the backup model (separate quota) is used until the main one is available again.
      */
-    private suspend fun transcribe(s: AppSettings, wav: ByteArray, prompt: String): AsrResult {
-        val language = s.fromLanguage?.code // null: Whisper detects the language
+    private suspend fun transcribe(s: AppSettings, wav: ByteArray, prompt: String, language: String?): AsrResult {
         var failures = 0
         var limitWaits = 0
         var lastError: Exception? = null
@@ -679,6 +727,8 @@ class Engine(
         private const val CARRY_FLUSH_MS = 12_000L
         /** Refresh the running summary of the talk after this many translated lines. */
         private const val SUMMARY_EVERY = 4
+        /** With "Detect language", Whisper re-checks the language every this many chunks. */
+        private const val RECHECK_EVERY = 4
         /** Soft voices are boosted up to this much; the limiter stops loud ones clipping. */
         private const val MAX_BOOST_DB = 40f
         private const val CLIP_LEVEL = 32_000

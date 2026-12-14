@@ -39,10 +39,10 @@ interface ClaudeBackend {
     suspend fun interpret(apiKey: String, model: String, system: String, user: String, schema: JSONObject): String
 
     /**
-     * Plain-text request. [cached] is the part that only grows (the talk so far) and is cached;
-     * [fresh] is the new part. Effort: "low", "medium" or "high".
+     * Plain-text request. [cached] are blocks of the talk so far that never change once written
+     * (served from the prompt cache); [fresh] is the new part. Effort: "low", "medium" or "high".
      */
-    suspend fun complete(apiKey: String, model: String, system: String, cached: String, fresh: String, effort: String): Reply =
+    suspend fun complete(apiKey: String, model: String, system: String, cached: List<String>, fresh: String, effort: String): Reply =
         throw UnsupportedOperationException()
 
     /** Checks the key without spending tokens (lists the models). */
@@ -119,7 +119,7 @@ class ClaudeClient : ClaudeBackend {
         apiKey: String,
         model: String,
         system: String,
-        cached: String,
+        cached: List<String>,
         fresh: String,
         effort: String,
     ): ClaudeBackend.Reply = withContext(Dispatchers.IO) {
@@ -129,11 +129,13 @@ class ClaudeClient : ClaudeBackend {
             .maxTokens(16000L)
             .systemOfBetaTextBlockParams(listOf(BetaTextBlockParam.builder().text(system).cacheControl(cache).build()))
             .addUserMessageOfContentBlockParams(
-                listOf(
-                    // The talk so far only ever grows at the end, so it is served from the cache.
-                    BetaContentBlockParam.ofText(BetaTextBlockParam.builder().text(cached).cacheControl(cache).build()),
-                    BetaContentBlockParam.ofText(fresh),
-                ),
+                // Finished blocks of the talk never change, so everything up to the last one is read
+                // from the cache (earlier requests wrote it); only the new part is processed in full.
+                cached.mapIndexed { i, text ->
+                    val block = BetaTextBlockParam.builder().text(text)
+                    if (i == cached.lastIndex) block.cacheControl(cache)
+                    BetaContentBlockParam.ofText(block.build())
+                } + BetaContentBlockParam.ofText(fresh),
             )
             .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.of(effort)).build())
             .apply {
