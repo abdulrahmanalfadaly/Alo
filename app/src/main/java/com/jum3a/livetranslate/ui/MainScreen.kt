@@ -166,6 +166,7 @@ fun MainScreen(onOpenSettings: () -> Unit) {
         bottomBar = { ControlPanel(state, onStartStop) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().starPattern()) {
+            LanguageBar(enabled = !state.running)
             UpdateBanner(update)
             state.error?.let { MessageCard(it, onDismiss = engine::dismissError) }
             if (settings.apiKey.isBlank()) KeyMissingCard(onOpenSettings)
@@ -199,7 +200,7 @@ private fun TranscriptList(state: EngineState, settings: AppSettings, modifier: 
         }
     }
     // Follow the newest line, unless the user has scrolled up to re-read something.
-    val lastText = entries.lastOrNull()?.let { "${it.english}${it.arabic}" }
+    val lastText = entries.lastOrNull()?.let { "${it.text}${it.text2}" }
     LaunchedEffect(entries.size, lastText) {
         if (entries.isNotEmpty() && atBottom) listState.animateScrollToItem(entries.size)
     }
@@ -232,42 +233,31 @@ private fun EntryItem(e: Entry, settings: AppSettings) {
     val scale = settings.fontScale
     val colors = MaterialTheme.colorScheme
     val time = remember(e.time) { SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(e.time)) }
+    val targets = settings.targets
     Column(Modifier.fillMaxWidth()) {
-        Text(time, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant.copy(alpha = 0.55f))
+        Text(
+            listOfNotNull(time, e.lang).joinToString(" · "),
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant.copy(alpha = 0.55f),
+        )
         Spacer(Modifier.height(2.dp))
-        e.english?.let {
-            Text(
-                it,
-                fontSize = (19 * scale).sp,
-                lineHeight = (27 * scale).sp,
-                fontWeight = FontWeight.Medium,
-                color = colors.onBackground,
-            )
-        }
-        e.arabic?.let {
-            if (e.english != null) Spacer(Modifier.height(6.dp))
-            Text(
-                it,
-                fontSize = (21 * scale).sp,
-                lineHeight = (34 * scale).sp,
-                fontWeight = FontWeight.Medium,
-                color = colors.onBackground,
-                style = LocalTextStyle.current.copy(textDirection = TextDirection.Rtl),
-                modifier = Modifier.fillMaxWidth(),
-            )
+        e.text?.let { TranslationText(it, targets.first().rtl, scale) }
+        e.text2?.let {
+            if (e.text != null) Spacer(Modifier.height(6.dp))
+            TranslationText(it, targets.getOrNull(1)?.rtl ?: false, scale)
         }
         if (!e.hasTranslation && e.status != EntryStatus.FAILED) {
             Text(
-                if (e.malay == null) "Recognising speech…" else "Translating…",
+                if (e.source == null) "Recognising speech…" else "Translating…",
                 fontSize = (16 * scale).sp,
                 fontStyle = FontStyle.Italic,
                 color = colors.onSurfaceVariant,
             )
         }
-        if (settings.showMalay && e.malay != null) {
+        if (settings.showMalay && e.source != null) {
             Spacer(Modifier.height(4.dp))
             Text(
-                e.malay,
+                e.source,
                 fontSize = (14 * scale).sp,
                 lineHeight = (20 * scale).sp,
                 color = colors.onSurfaceVariant,
@@ -285,6 +275,19 @@ private fun EntryItem(e: Entry, settings: AppSettings) {
             }
         }
     }
+}
+
+@Composable
+private fun TranslationText(text: String, rtl: Boolean, scale: Float) {
+    Text(
+        text,
+        fontSize = ((if (rtl) 21 else 19) * scale).sp,
+        lineHeight = ((if (rtl) 34 else 27) * scale).sp,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onBackground,
+        style = LocalTextStyle.current.copy(textDirection = if (rtl) TextDirection.Rtl else TextDirection.Content),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -501,10 +504,10 @@ private fun EmptyHint(modifier: Modifier) {
         Spacer(Modifier.height(18.dp))
         Text("الجمعة", fontSize = 34.sp, color = Gold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(6.dp))
-        Text("Ready when the talk starts", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
+        Text("Ready when you are", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
         Spacer(Modifier.height(8.dp))
         Text(
-            "Point the phone's microphone at the nearest loudspeaker.",
+            "Choose the languages above, or leave them on automatic, and point the microphone at the speaker.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

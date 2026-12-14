@@ -103,7 +103,7 @@ import com.jum3a.livetranslate.settings.MicSource
 import com.jum3a.livetranslate.settings.Pace
 import com.jum3a.livetranslate.settings.SettingsStore
 import com.jum3a.livetranslate.settings.TalkType
-import com.jum3a.livetranslate.settings.TargetLang
+import com.jum3a.livetranslate.settings.Languages
 import com.jum3a.livetranslate.update.UpdateState
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -290,7 +290,8 @@ private fun ClaudeCard(s: AppSettings, store: SettingsStore) {
 
 @Composable
 private fun TalkCard(s: AppSettings, store: SettingsStore) {
-    SettingsCard("The talk") {
+    var pickSecond by remember { mutableStateOf(false) }
+    SettingsCard("Mode") {
         val types = TalkType.entries
         for (row in types.chunked(2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -308,10 +309,24 @@ private fun TalkCard(s: AppSettings, store: SettingsStore) {
             maxLines = 3,
             modifier = Modifier.fillMaxWidth(),
         )
-        FieldLabel("Translate to")
-        Segmented(TargetLang.entries.map { it to it.title }, s.target) { v -> store.update { it.copy(target = v) } }
+        FieldLabel("Also translate to")
+        OutlinedButton(onClick = { pickSecond = true }, border = goldBorder(), modifier = Modifier.fillMaxWidth()) {
+            Text(Languages.find(s.to2)?.name ?: "None", color = GoldLight)
+        }
         FieldLabel("Speed")
         Segmented(Pace.entries.map { it to it.title }, s.pace) { v -> store.update { it.copy(pace = v) } }
+    }
+    if (pickSecond) {
+        LanguagePickerDialog(
+            "Also translate to",
+            s.to2.ifBlank { "none" },
+            listOf("none" to "None"),
+            onPick = { c ->
+                store.update { it.copy(to2 = if (c == "none" || c == it.toLanguage.code) "" else c) }
+                pickSecond = false
+            },
+            onDismiss = { pickSecond = false },
+        )
     }
 }
 
@@ -457,7 +472,7 @@ private fun DisplayCard(s: AppSettings, store: SettingsStore) {
             )
             Text("A", fontSize = 24.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        ToggleRow("Show Malay text", s.showMalay) { v -> store.update { it.copy(showMalay = v) } }
+        ToggleRow("Show original text", s.showMalay) { v -> store.update { it.copy(showMalay = v) } }
         ToggleRow("Keep screen on", s.keepScreenOn) { v -> store.update { it.copy(keepScreenOn = v) } }
         if (!unrestricted) {
             Row(verticalAlignment = Alignment.CenterVertically) {

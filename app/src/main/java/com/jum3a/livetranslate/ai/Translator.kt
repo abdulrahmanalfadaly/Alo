@@ -1,6 +1,5 @@
 package com.jum3a.livetranslate.ai
 
-import com.jum3a.livetranslate.settings.TargetLang
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -8,17 +7,15 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Interprets live Malay speech-recognition text into English and/or Arabic, the way a human
- * interpreter would rather than line by line:
+ * Interprets live speech-recognition text into one or two languages, the way a human interpreter
+ * would rather than line by line.
  *
- * - it first repairs the recognition errors using the context (misheard words, mangled Arabic terms);
- * - it translates only complete sentences and holds back an unfinished tail ("carry"), which is
- *   joined to the next chunk, so the listener gets whole, understandable sentences;
- * - it sees the last few interpreted lines and a running summary of the talk (topic, names, terms),
- *   so pronouns, references and terminology stay consistent.
- *
- * The long instructions are identical on every request, so Groq serves them from its prompt cache
- * (cached tokens don't count against the free limits). Only the short, changing part is new each time.
+ * With a Claude key, Claude does it from a few lines of instruction and the whole talk so far
+ * ([ClaudeInterpreter]). Otherwise (or when Claude can't answer) the free Groq models do it with a
+ * structured prompt:
+ * - repair the recognition errors using the context;
+ * - translate only complete sentences and hold back an unfinished tail ("carry"), joined to the next chunk;
+ * - use the last few interpreted lines and a running summary of the talk for consistency.
  *
  * Models are tried in order. A rate-limited model cools down for the time Groq asks for; a retired
  * one is skipped for the rest of the session.
@@ -41,40 +38,44 @@ class Translator(
     @Volatile private var claudeRejected: String? = null
 
     /** A line that was already interpreted, given back as context. */
-    data class Turn(val malay: String, val english: String?, val arabic: String?)
+    data class Turn(val source: String, val text: String?, val text2: String?)
 
     data class Request(
-        /** What kind of talk it is, plus anything the listener told us. */
+        /** Context: the mode's description and the listener's notes (may be empty). */
         val setting: String,
         /** Running summary of the talk so far (may be empty). */
         val summary: String,
         /** The last few interpreted lines, oldest first. */
         val previous: List<Turn>,
-        /** Unfinished Malay held back from the previous chunk. */
+        /** Unfinished speech held back from the previous chunk. */
         val carry: String,
         /** The new speech-recognition text. */
-        val malay: String,
-        val target: TargetLang,
+        val speech: String,
+        /** The spoken language's name, or "" if unknown (then it is detected). */
+        val from: String,
+        /** The language(s) to translate into: one or two. */
+        val targets: List<String>,
         /** Translate everything now and hold nothing back (end of the talk, or a retry). */
         val finish: Boolean,
-        /** For Claude: a short description of the talk, e.g. "a Friday khutbah at a mosque in Malaysia". */
-        val talk: String = "",
         /** For Claude: every line interpreted so far, oldest first (it reads the whole talk). */
         val history: List<Turn> = emptyList(),
     ) {
-        val joined: String get() = listOf(carry, malay).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
+        val joined: String get() = listOf(carry, speech).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
+        val two: Boolean get() = targets.size > 1
     }
 
     data class Result(
-        /** The repaired Malay of the part that was translated. */
-        val malay: String,
-        val english: String?,
-        val arabic: String?,
-        /** Unfinished Malay held back, to be completed with the next chunk. */
+        /** The (repaired) original text of the part that was translated. */
+        val source: String,
+        /** Translation into the first target language. */
+        val text: String?,
+        /** Translation into the second target language, if any. */
+        val text2: String?,
+        /** Unfinished speech held back, to be completed with the next chunk. */
         val carry: String,
         val model: String,
     ) {
-        val isEmpty: Boolean get() = english.isNullOrBlank() && arabic.isNullOrBlank()
+        val isEmpty: Boolean get() = text.isNullOrBlank() && text2.isNullOrBlank()
     }
 
     private val deadModels: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -108,9 +109,9 @@ class Translator(
         return try {
             // Claude gets only a few lines of instruction and the whole talk so far, and works out the rest itself.
             val result = ClaudeInterpreter(api).interpret(
-                choice.apiKey, choice.model, req.talk, req.target,
+                choice.apiKey, choice.model, req.setting, req.from, req.targets,
                 history = req.history.ifEmpty { req.previous },
-                carry = req.carry, malay = req.malay, holdBack = !req.finish,
+                carry = req.carry, speech = req.speech, holdBack = !req.finish,
             )
             claudeProblem = null
             result
@@ -157,18 +158,18 @@ class Translator(
     ): String? {
         if (recent.isEmpty()) return null
         val user = buildString {
-            appendLine("SETTING: $setting")
+            appendLine("SETTING: ${setting.ifBlank { "(general)" }}")
             appendLine("CURRENT NOTES: ${current.ifBlank { "(none yet)" }}")
             appendLine("LATEST INTERPRETED LINES (oldest first):")
             recent.forEachIndexed { i, t ->
-                appendLine("${i + 1}. Malay: ${t.malay.take(400)}")
-                t.english?.let { appendLine("   English: ${it.take(400)}") }
-                t.arabic?.let { appendLine("   Arabic: ${it.take(400)}") }
+                appendLine("${i + 1}. Said: ${t.source.take(400)}")
+                t.text?.let { appendLine("   Translation: ${it.take(400)}") }
+                t.text2?.let { appendLine("   Second translation: ${it.take(400)}") }
             }
             appendLine()
             appendLine(
                 "Write the updated notes in English, at most 70 words, as four short lines:\n" +
-                    "Topic: …\nPoints so far: …\nNames: …\nTerms: Malay term → translation used (English / Arabic)\n" +
+                    "Topic: …\nPoints so far: …\nNames: …\nTerms: original term → translation used\n" +
                     "Keep what is still relevant, drop what isn't. No commentary.",
             )
         }
@@ -223,7 +224,7 @@ class Translator(
             else -> format
         }
         val responseFormat = when (level) {
-            FORMAT_SCHEMA -> schemaFormat(req.target)
+            FORMAT_SCHEMA -> schemaFormat(req.two)
             FORMAT_JSON -> JSONObject().put("type", "json_object")
             else -> null
         }
@@ -231,7 +232,7 @@ class Translator(
             backend.chat(
                 apiKey, model, SYSTEM_PROMPT, userPrompt(req, level != FORMAT_PLAIN),
                 temperature = 0.2,
-                maxTokens = if (req.target == TargetLang.BOTH) 2200 else 1600,
+                maxTokens = if (req.two) 2200 else 1600,
                 responseFormat = responseFormat,
             )
         } catch (e: GroqException) {
@@ -264,48 +265,42 @@ class Translator(
     // ------------------------------------------------------------------------ prompts
 
     internal fun userPrompt(req: Request, json: Boolean): String = buildString {
-        appendLine("SETTING: ${req.setting.trim()}")
+        appendLine("SETTING: ${req.setting.trim().ifBlank { "(general)" }}")
+        appendLine("FROM: ${req.from.ifBlank { "detect" }}")
         appendLine("NOTES: ${req.summary.trim().ifBlank { "(none yet)" }}")
         if (req.previous.isNotEmpty()) {
             appendLine("PREVIOUS (oldest first, already interpreted, do not repeat):")
-            val limit = if (req.target == TargetLang.BOTH) 220 else 300
+            val limit = if (req.two) 220 else 300
             req.previous.forEachIndexed { i, t ->
-                appendLine("${i + 1}. Malay: ${t.malay.take(limit)}")
-                if (req.target.english || t.arabic == null) t.english?.let { appendLine("   English: ${it.take(limit)}") }
-                if (req.target.arabic || t.english == null) t.arabic?.let { appendLine("   Arabic: ${it.take(limit)}") }
+                appendLine("${i + 1}. Said: ${t.source.take(limit)}")
+                t.text?.let { appendLine("   ${req.targets[0]}: ${it.take(limit)}") }
+                if (req.two) t.text2?.let { appendLine("   ${req.targets[1]}: ${it.take(limit)}") }
             }
         } else {
             appendLine("PREVIOUS: (this is the start of the talk)")
         }
         appendLine("CARRY: ${req.carry.trim().ifBlank { "(none)" }}")
-        appendLine("NEW: ${req.malay.trim()}")
-        appendLine(
-            "TARGET: " + when (req.target) {
-                TargetLang.ENGLISH -> "English"
-                TargetLang.ARABIC -> "Arabic"
-                TargetLang.BOTH -> "English and Arabic"
-            },
-        )
+        appendLine("NEW: ${req.speech.trim()}")
+        appendLine("TO: ${req.targets.joinToString(" and ")}")
         appendLine(
             if (req.finish) "FINISH: yes (translate everything now; carry must be empty)"
             else "FINISH: no (you may hold back an unfinished last sentence in carry)",
         )
         if (json) {
-            append("Reply with JSON only, keys: malay, ")
-            if (req.target.english) append("english, ")
-            if (req.target.arabic) append("arabic, ")
+            append("Reply with JSON only, keys: source, translation (${req.targets[0]}), ")
+            if (req.two) append("translation2 (${req.targets[1]}), ")
             append("carry.")
         } else {
-            append("Reply with the translation only.")
+            append("Reply with the ${req.targets[0]} translation only.")
         }
     }
 
-    /** The JSON schema of one interpretation for [target]. */
-    internal fun schema(target: TargetLang): JSONObject {
+    /** The JSON schema of one interpretation, with a second translation when [two]. */
+    internal fun schema(two: Boolean): JSONObject {
         val keys = buildList {
-            add("malay")
-            if (target.english) add("english")
-            if (target.arabic) add("arabic")
+            add("source")
+            add("translation")
+            if (two) add("translation2")
             add("carry")
         }
         val props = JSONObject()
@@ -317,12 +312,12 @@ class Translator(
             .put("additionalProperties", false)
     }
 
-    private fun schemaFormat(target: TargetLang): JSONObject =
+    private fun schemaFormat(two: Boolean): JSONObject =
         JSONObject()
             .put("type", "json_schema")
             .put(
                 "json_schema",
-                JSONObject().put("name", "interpretation").put("strict", true).put("schema", schema(target)),
+                JSONObject().put("name", "interpretation").put("strict", true).put("schema", schema(two)),
             )
 
     // ------------------------------------------------------------------------ parsing
@@ -333,21 +328,21 @@ class Translator(
             // Plain-text answer: all of it is the translation, nothing held back.
             val text = clean(raw)
             return Result(
-                malay = if (text.isBlank()) "" else req.joined,
-                english = text.takeIf { req.target.english && it.isNotBlank() },
-                arabic = text.takeIf { !req.target.english && it.isNotBlank() },
+                source = if (text.isBlank()) "" else req.joined,
+                text = text.ifBlank { null },
+                text2 = null,
                 carry = "",
                 model = model,
             )
         }
-        val english = if (req.target.english) clean(json.optString("english")).ifBlank { null } else null
-        val arabic = if (req.target.arabic) clean(json.optString("arabic")).ifBlank { null } else null
+        val text = clean(json.optString("translation")).ifBlank { null }
+        val text2 = if (req.two) clean(json.optString("translation2")).ifBlank { null } else null
         val carry = if (req.finish) "" else json.optString("carry").trim().let { if (isEmptyMarker(it)) "" else it }
-        var malay = json.optString("malay").trim()
-        // The repaired Malay should cover only what was translated, not the held-back tail.
-        if (carry.isNotEmpty() && malay.endsWith(carry)) malay = malay.removeSuffix(carry).trim()
-        if (malay.isBlank() && (english != null || arabic != null)) malay = req.joined
-        return Result(malay, english, arabic, carry, model)
+        var source = json.optString("source").trim()
+        // The repaired text should cover only what was translated, not the held-back tail.
+        if (carry.isNotEmpty() && source.endsWith(carry)) source = source.removeSuffix(carry).trim()
+        if (source.isBlank() && (text != null || text2 != null)) source = req.joined
+        return Result(source, text, text2, carry, model)
     }
 
     private fun extractJson(raw: String): JSONObject? {
@@ -359,7 +354,7 @@ class Translator(
 
     private fun clean(s: String): String {
         var t = s.trim()
-        t = t.replace(Regex("^(english|arabic|translation|terjemahan)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+        t = t.replace(Regex("^(translation|terjemahan)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
         if (t.length >= 2 && t.first() == '"' && t.last() == '"') t = t.substring(1, t.length - 1)
         t = t.trim()
         return if (isEmptyMarker(t)) "" else t
@@ -376,42 +371,38 @@ class Translator(
         private const val FORMAT_SCHEMA = 2
 
         private const val SUMMARY_SYSTEM =
-            "You keep brief running notes about a talk that is being interpreted live from Malay, " +
+            "You keep brief running notes about a talk that is being interpreted live, " +
                 "so the interpreter stays consistent. Be factual and concise."
 
         /** Identical on every request so it is served from Groq's prompt cache. */
         internal val SYSTEM_PROMPT = """
-You are an expert live interpreter. A Muslim talk in Malay (Bahasa Melayu), such as a Friday khutbah, a kuliah or a lecture, is being captured by speech recognition (ASR) from a loudspeaker and reaches you in chunks of about ten seconds. You give a listener who does not understand Malay a faithful, natural and easy-to-follow interpretation in the requested language(s).
+You are an expert live interpreter. Someone is speaking, their words are captured by speech recognition (ASR), and reach you in chunks of about ten seconds. You give a listener a faithful, natural and easy-to-follow interpretation in the requested language(s).
 
 Each request contains:
-- SETTING: the kind of talk.
+- SETTING: what kind of talk it is, and notes from the listener. May be general.
+- FROM: the spoken language, or "detect".
 - NOTES: a running summary of the talk so far (topic, points, names, terms). May be empty.
 - PREVIOUS: the last lines you already interpreted. Use them only for continuity; never translate them again.
 - CARRY: the unfinished end of the previous chunk that you held back. It comes directly before NEW.
 - NEW: the new ASR text.
-- TARGET: English, Arabic, or both.
+- TO: the language(s) to translate into.
 - FINISH: whether you must translate everything now.
 
 Steps:
-1. Join CARRY and NEW. Repair the ASR text using the context and the setting: misheard words, wrong word boundaries, missing punctuation. Arabic and Islamic words are often mangled (taqwa, solat, Rasulullah, insya-Allah, subhanallah, names of prophets and surahs); restore them. Do not invent content that was not said.
-2. Translate every complete sentence. If the text ends in the middle of a sentence or thought, leave that unfinished tail untranslated and return it, in Malay, as "carry" (at most about 15 words); it will be joined with the next chunk. If FINISH is yes, translate everything and return an empty carry.
-3. "malay" is the repaired Malay of exactly the part you translated, without the carry.
+1. Join CARRY and NEW. Repair the ASR text using the context and the setting: misheard words, wrong word boundaries, missing punctuation, mangled names and terms. Do not invent content that was not said.
+2. Translate every complete sentence. If the text ends in the middle of a sentence or thought, leave that unfinished tail untranslated and return it, in the original language, as "carry" (at most about 15 words); it will be joined with the next chunk. If FINISH is yes, translate everything and return an empty carry.
+3. "source" is the repaired original text of exactly the part you translated, without the carry.
 
 How to translate:
 - Translate the meaning, in fluent complete sentences, not word for word. Be faithful and complete: no summarising, no additions, no commentary or notes.
 - Use PREVIOUS and NOTES to resolve pronouns, references and ambiguous words, and keep names and terminology the same as you translated them before.
-- Leave out pure fillers and stammered repetitions (ya, ah, er) when they add nothing.
-- Render set phrases naturally:
-  "Sidang Jumaat yang dirahmati Allah sekalian" → "Dear congregation, may Allah have mercy on you all" / "أيها المصلون الكرام، رحمكم الله"
-  "Marilah kita bertakwa kepada Allah" → "Let us be mindful of Allah (taqwa)" / "فلنتقِ الله"
-  "Allah SWT" → "Allah, the Exalted" / "الله سبحانه وتعالى"
-  "Rasulullah SAW", "Nabi Muhammad SAW" → "the Prophet Muhammad ﷺ" / "رسول الله ﷺ"
-- English: clear, modern English. Keep core Islamic terms recognisable and explain them once when a listener may not know them, e.g. "taqwa (God-consciousness)".
-- Arabic: clear Modern Standard Arabic (الفصحى) in the style of an Arabic khutbah, with correct Islamic terminology (التقوى، الصلاة، الزكاة، الإيمان، الأمة) and Arabic punctuation (، ؛ ؟).
-- Quran verses, hadith or du'a recited in Arabic: never reproduce, reconstruct or quote them from memory. Write "[Quran recitation]" / "[تلاوة قرآنية]" (or "[Hadith]" / "[حديث]", "[Du'a]" / "[دعاء]"), adding the surah and verse only if the speaker names them. Then translate the speaker's own Malay explanation as usual.
+- Leave out pure fillers and stammered repetitions when they add nothing.
+- Use the natural register of the target language for this kind of talk. Keep religious and technical terms recognisable.
+- Quran verses, hadith or du'a recited in Arabic: never reproduce, reconstruct or quote them from memory. Write [Quran recitation] (or [Hadith], [Du'a]) in the target language, adding the surah and verse only if the speaker names them. Then translate the speaker's own explanation as usual.
+- If the speech is already in the target language, give it back cleaned up.
 - If the text is only noise, music or unintelligible, return empty strings.
 
-Reply with a single JSON object and nothing else, with the keys named in the request: "malay", the target language key(s) "english" and/or "arabic", and "carry".
+Reply with a single JSON object and nothing else, with the keys named in the request: "source", "translation" (into the first TO language), "translation2" (into the second TO language, only when there are two) and "carry".
 """.trim()
     }
 }

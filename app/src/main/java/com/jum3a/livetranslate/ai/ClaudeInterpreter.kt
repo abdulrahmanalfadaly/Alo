@@ -1,12 +1,10 @@
 package com.jum3a.livetranslate.ai
 
-import com.jum3a.livetranslate.settings.TargetLang
-
 /**
  * Claude as a live interpreter, kept deliberately simple: a few lines of instruction, the whole
- * talk so far (Malay with Claude's own earlier translations) and the new few seconds of speech.
- * Seeing everything that was said lets Claude connect sentences, fix recognition errors from the
- * context and keep the same wording for the same ideas, without rules from us.
+ * talk so far (what was said, with Claude's own earlier translations) and the new few seconds of
+ * speech. Seeing everything that was said lets Claude connect sentences, fix recognition errors
+ * from the context and keep the same wording for the same ideas, without rules from us.
  *
  * The talk so far only grows at its end, so it is served from the prompt cache on every request.
  */
@@ -15,94 +13,98 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
     /** Optional: called with each reply, for measuring cost in tests. */
     var onReply: ((ClaudeBackend.Reply) -> Unit)? = null
 
+    /**
+     * [context]: the mode's description and the listener's notes (may be empty).
+     * [from]: the spoken language's name, or "" to detect it. [targets]: one or two language names.
+     */
     suspend fun interpret(
         apiKey: String,
         model: String,
-        talk: String,
-        target: TargetLang,
+        context: String,
+        from: String,
+        targets: List<String>,
         history: List<Translator.Turn>,
         carry: String,
-        malay: String,
+        speech: String,
         holdBack: Boolean,
         effort: String = "low",
     ): Translator.Result {
-        val newSpeech = listOf(carry, malay).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
-        val reply = api.complete(apiKey, model, system(talk), talkSoFar(history, target), request(newSpeech, target, holdBack), effort)
+        val newSpeech = listOf(carry, speech).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
+        val reply = api.complete(apiKey, model, system(context, from), talkSoFar(history, targets), request(newSpeech, targets, holdBack), effort)
         onReply?.invoke(reply)
-        return parse(reply.text, newSpeech, target, holdBack, model)
+        return parse(reply.text, newSpeech, targets, holdBack, model)
     }
 
-    /** [talk] is a short description such as "a Friday khutbah at a mosque in Malaysia", optionally followed by the listener's notes. */
-    internal fun system(talk: String) = """
-You are a live interpreter. The speaker is giving ${talk.ifBlank { "a talk" }}, in Malay. Speech recognition captures it a few seconds at a time, and you translate it for a listener who does not understand Malay.
-The transcript has recognition errors and cuts sentences anywhere. Use everything said so far to understand what the speaker means, and write clear, natural, complete sentences.
-When the speaker recites the Quran, a hadith or a du'a in Arabic, do not quote or reconstruct it from memory: write [Quran recitation] (Arabic: [تلاوة قرآنية]), then translate the speaker's own Malay explanation.
-""".trim()
+    internal fun system(context: String, from: String) = buildString {
+        appendLine(
+            "You are a live interpreter. Someone is speaking${if (from.isBlank()) "" else " in $from"}; speech recognition " +
+                "captures it a few seconds at a time, and you translate it for a listener.",
+        )
+        appendLine(
+            "The transcript has recognition errors and cuts sentences anywhere. Use everything said so far to understand " +
+                "what the speaker means, and write clear, natural, complete sentences.",
+        )
+        append(
+            "When the speaker recites the Quran, a hadith or a du'a in Arabic, do not quote or reconstruct it from memory: " +
+                "mark it as [Quran recitation] in the listener's language, then translate the speaker's own explanation.",
+        )
+        if (context.isNotBlank()) append("\n").append(context.trim())
+    }
 
     /** The talk so far. A stable window (it moves in steps) so the cached prefix stays valid. */
-    internal fun talkSoFar(history: List<Translator.Turn>, target: TargetLang): String {
+    internal fun talkSoFar(history: List<Translator.Turn>, targets: List<String>): String {
         if (history.isEmpty()) return "The talk has just started."
         val start = ((history.size - 1) / WINDOW_STEP - 1).coerceAtLeast(0) * WINDOW_STEP
         return buildString {
             appendLine("The talk so far, with your translation:")
             appendLine()
             for (t in history.subList(start, history.size)) {
-                appendLine("Malay: ${t.malay}")
-                if (target.english) t.english?.let { appendLine("English: $it") }
-                if (target.arabic) t.arabic?.let { appendLine("Arabic: $it") }
-                if (!target.english && t.arabic == null) t.english?.let { appendLine("English: $it") }
-                if (!target.arabic && t.english == null) t.arabic?.let { appendLine("Arabic: $it") }
+                appendLine("Said: ${t.source}")
+                t.text?.let { appendLine("${targets[0]}: $it") }
+                if (targets.size > 1) t.text2?.let { appendLine("${targets[1]}: $it") }
                 appendLine()
             }
         }.trimEnd()
     }
 
-    internal fun request(newSpeech: String, target: TargetLang, holdBack: Boolean) = buildString {
+    internal fun request(newSpeech: String, targets: List<String>, holdBack: Boolean) = buildString {
         appendLine("New speech:")
         appendLine(newSpeech)
         appendLine()
-        append(
-            when (target) {
-                TargetLang.ENGLISH -> "Translate the new speech into English."
-                TargetLang.ARABIC -> "Translate the new speech into Arabic (Modern Standard Arabic)."
-                TargetLang.BOTH -> "Translate the new speech into English, then into Arabic (Modern Standard Arabic) as a separate paragraph."
-            },
-        )
+        if (targets.size > 1) {
+            append("Translate the new speech into ${targets[0]}, then write a line with only --- and then the translation into ${targets[1]}.")
+        } else {
+            append("Translate the new speech into ${targets[0]}.")
+        }
         append(" Reply with the translation only.")
         if (holdBack) {
             append(
                 " If the new speech ends in the middle of a sentence, translate up to the end of the last complete " +
-                    "sentence, then add a last line starting with >> followed by the untranslated Malay rest.",
+                    "sentence, then add a last line starting with >> followed by the untranslated rest, as it was said.",
             )
         }
     }
 
-    internal fun parse(text: String, newSpeech: String, target: TargetLang, holdBack: Boolean, model: String): Translator.Result {
+    internal fun parse(text: String, newSpeech: String, targets: List<String>, holdBack: Boolean, model: String): Translator.Result {
         val lines = text.trim().lines()
         val carryLine = if (holdBack) lines.lastOrNull { it.trimStart().startsWith(">>") } else null
         val carry = carryLine?.trimStart()?.removePrefix(">>")?.trim().orEmpty()
-        val body = lines.filterNot { it === carryLine }.joinToString("\n").trim()
-        val paragraphs = body.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() && !isEmptyMarker(it) }
-        val arabicParas = paragraphs.filter { isArabic(it) }
-        val otherParas = paragraphs - arabicParas.toSet()
-        val english = if (target.english) otherParas.joinToString("\n").ifBlank { null } else null
-        val arabic = if (target.arabic) arabicParas.joinToString("\n").ifBlank { null }
-            ?: if (!target.english) otherParas.joinToString("\n").ifBlank { null } else null
-        else null
+        val body = lines.filterNot { it === carryLine }
+        val split = if (targets.size > 1) body.indexOfFirst { it.trim().matches(Regex("-{3,}")) } else -1
+        val first = clean(if (split >= 0) body.subList(0, split) else body)
+        val second = if (split >= 0) clean(body.subList(split + 1, body.size)) else null
         val translated = if (carry.isNotEmpty() && newSpeech.endsWith(carry)) newSpeech.removeSuffix(carry).trim() else newSpeech
         return Translator.Result(
-            malay = if (english == null && arabic == null) "" else translated,
-            english = english,
-            arabic = arabic,
+            source = if (first == null && second == null) "" else translated,
+            text = first,
+            text2 = second,
             carry = carry,
             model = model,
         )
     }
 
-    private fun isArabic(s: String): Boolean {
-        val letters = s.count { it.isLetter() }
-        return letters > 0 && s.count { it in '؀'..'ۿ' } * 2 >= letters
-    }
+    private fun clean(lines: List<String>): String? =
+        lines.joinToString("\n").trim().replace(Regex("\\n\\s*\\n+"), "\n").takeIf { it.isNotEmpty() && !isEmptyMarker(it) }
 
     private fun isEmptyMarker(s: String) = s == "…" || s == "..." || s == "—" || s == "-"
 

@@ -1,6 +1,5 @@
 package com.jum3a.livetranslate.ai
 
-import com.jum3a.livetranslate.settings.TargetLang
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -29,14 +28,15 @@ class TranslatorTest {
 
     private val models = listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile")
 
-    private fun request(target: TargetLang = TargetLang.ENGLISH, carry: String = "", finish: Boolean = false) =
+    private fun request(targets: List<String> = listOf("English"), carry: String = "", finish: Boolean = false) =
         Translator.Request(
             setting = "Friday khutbah",
             summary = "Topic: trust (amanah).",
             previous = listOf(Translator.Turn("Amanah ialah tanggungjawab.", "Trust is a responsibility.", "الأمانة مسؤولية.")),
             carry = carry,
-            malay = "Rasulullah SAW bersabda tidak ada iman bagi orang yang tidak ada amanah padanya dan tidak ada",
-            target = target,
+            speech = "Rasulullah SAW bersabda tidak ada iman bagi orang yang tidak ada amanah padanya dan tidak ada",
+            from = "Malay",
+            targets = targets,
             finish = finish,
         )
 
@@ -45,66 +45,67 @@ class TranslatorTest {
     @Test
     fun `complete sentences are translated and the unfinished tail is held back`() = runBlocking {
         val backend = FakeBackend({
-            """{"malay":"Rasulullah SAW bersabda: Tidak ada iman bagi orang yang tidak amanah.","english":"The Prophet ﷺ said: There is no faith for one who is not trustworthy.","carry":"dan tidak ada"}"""
+            """{"source":"Rasulullah SAW bersabda: Tidak ada iman bagi orang yang tidak amanah.","translation":"The Prophet ﷺ said: There is no faith for one who is not trustworthy.","carry":"dan tidak ada"}"""
         })
         val r = translator(backend).translate("k", models, request())
-        assertEquals("The Prophet ﷺ said: There is no faith for one who is not trustworthy.", r.english)
-        assertNull(r.arabic)
+        assertEquals("The Prophet ﷺ said: There is no faith for one who is not trustworthy.", r.text)
+        assertNull(r.text2)
         assertEquals("dan tidak ada", r.carry)
-        assertFalse(r.malay.contains("dan tidak ada"))
+        assertFalse(r.source.contains("dan tidak ada"))
         assertEquals("openai/gpt-oss-120b", r.model)
     }
 
     @Test
     fun `the request carries context, the held-back text and the target`() = runBlocking {
-        val backend = FakeBackend({ """{"malay":"x","english":"y","carry":""}""" })
+        val backend = FakeBackend({ """{"source":"x","translation":"y","carry":""}""" })
         translator(backend).translate("k", models, request(carry = "Sidang Jumaat sekalian,"))
         val user = backend.calls.single().user
         assertTrue(user.contains("NOTES: Topic: trust (amanah)."))
         assertTrue(user.contains("Trust is a responsibility."))
         assertTrue(user.contains("CARRY: Sidang Jumaat sekalian,"))
         assertTrue(user.contains("NEW: Rasulullah SAW bersabda"))
-        assertTrue(user.contains("TARGET: English"))
+        assertTrue(user.contains("TO: English"))
+        assertTrue(user.contains("FROM: Malay"))
         assertTrue(user.contains("FINISH: no"))
     }
 
     @Test
     fun `the fixed instructions are identical on every request so they can be cached`() = runBlocking {
-        val reply: (Call) -> String = { """{"malay":"x","arabic":"ص","carry":""}""" }
+        val reply: (Call) -> String = { """{"source":"x","translation":"ص","carry":""}""" }
         val backend = FakeBackend(reply, reply)
         val t = translator(backend)
-        t.translate("k", models, request(TargetLang.ARABIC))
-        t.translate("k", models, request(TargetLang.ARABIC, carry = "lain"))
+        t.translate("k", models, request(listOf("Arabic")))
+        t.translate("k", models, request(listOf("Arabic"), carry = "lain"))
         assertSame(backend.calls[0].system, backend.calls[1].system)
         assertTrue(backend.calls[0].user != backend.calls[1].user)
     }
 
     @Test
-    fun `arabic only and both languages use a strict schema with the right keys`() = runBlocking {
+    fun `one or two languages use a strict schema with the right keys`() = runBlocking {
         val backend = FakeBackend(
-            { """{"malay":"a","arabic":"قال رسول الله ﷺ: لا إيمان لمن لا أمانة له.","carry":""}""" },
-            { """{"malay":"a","english":"No faith without trust.","arabic":"لا إيمان لمن لا أمانة له.","carry":""}""" },
+            { """{"source":"a","translation":"قال رسول الله ﷺ: لا إيمان لمن لا أمانة له.","carry":""}""" },
+            { """{"source":"a","translation":"No faith without trust.","translation2":"لا إيمان لمن لا أمانة له.","carry":""}""" },
         )
         val t = translator(backend)
-        val ar = t.translate("k", models, request(TargetLang.ARABIC))
-        assertNull(ar.english)
-        assertTrue(ar.arabic!!.contains("رسول الله"))
-        val both = t.translate("k", models, request(TargetLang.BOTH))
-        assertEquals("No faith without trust.", both.english)
-        assertEquals("لا إيمان لمن لا أمانة له.", both.arabic)
+        val ar = t.translate("k", models, request(listOf("Arabic")))
+        assertNull(ar.text2)
+        assertTrue(ar.text!!.contains("رسول الله"))
+        val both = t.translate("k", models, request(listOf("English", "Arabic")))
+        assertEquals("No faith without trust.", both.text)
+        assertEquals("لا إيمان لمن لا أمانة له.", both.text2)
 
         val arSchema = backend.calls[0].format!!.getJSONObject("json_schema")
         assertTrue(arSchema.getBoolean("strict"))
         val arKeys = arSchema.getJSONObject("schema").getJSONArray("required").let { a -> (0 until a.length()).map { a.getString(it) } }
-        assertEquals(listOf("malay", "arabic", "carry"), arKeys)
+        assertEquals(listOf("source", "translation", "carry"), arKeys)
         val bothKeys = backend.calls[1].format!!.getJSONObject("json_schema").getJSONObject("schema").getJSONArray("required")
             .let { a -> (0 until a.length()).map { a.getString(it) } }
-        assertEquals(listOf("malay", "english", "arabic", "carry"), bothKeys)
+        assertEquals(listOf("source", "translation", "translation2", "carry"), bothKeys)
     }
 
     @Test
     fun `finish means nothing is held back`() = runBlocking {
-        val backend = FakeBackend({ """{"malay":"a","english":"b","carry":"should be ignored"}""" })
+        val backend = FakeBackend({ """{"source":"a","translation":"b","carry":"should be ignored"}""" })
         val r = translator(backend).translate("k", models, request(finish = true))
         assertEquals("", r.carry)
         assertTrue(backend.calls.single().user.contains("FINISH: yes"))
@@ -114,25 +115,25 @@ class TranslatorTest {
     fun `a too-long held-back tail is translated in full instead`() = runBlocking {
         val longTail = "kata ".repeat(60).trim()
         val backend = FakeBackend(
-            { """{"malay":"a","english":"b","carry":"$longTail"}""" },
-            { """{"malay":"a $longTail","english":"b and the rest","carry":""}""" },
+            { """{"source":"a","translation":"b","carry":"$longTail"}""" },
+            { """{"source":"a $longTail","translation":"b and the rest","carry":""}""" },
         )
         val r = translator(backend).translate("k", models, request())
-        assertEquals("b and the rest", r.english)
+        assertEquals("b and the rest", r.text)
         assertEquals("", r.carry)
         assertTrue(backend.calls[1].user.contains("FINISH: yes"))
     }
 
     @Test
     fun `a model that rejects the schema gets plain JSON mode, and it is remembered`() = runBlocking {
-        val ok: (Call) -> String = { """{"malay":"a","english":"b","carry":""}""" }
+        val ok: (Call) -> String = { """{"source":"a","translation":"b","carry":""}""" }
         val backend = FakeBackend(
             { throw GroqException(400, "response_format `json_schema` is not supported with this model", "invalid_request_error") },
             ok,
             ok,
         )
         val t = translator(backend)
-        assertEquals("b", t.translate("k", models, request()).english)
+        assertEquals("b", t.translate("k", models, request()).text)
         assertEquals("json_object", backend.calls[1].format!!.getString("type"))
         assertEquals("openai/gpt-oss-120b", backend.calls[1].model) // same model, not marked dead
         t.translate("k", models, request())
@@ -143,11 +144,11 @@ class TranslatorTest {
     fun `invalid JSON from the model is retried in a simpler format`() = runBlocking {
         val backend = FakeBackend(
             { throw GroqException(400, "Failed to generate JSON. Please adjust your prompt.", "json_validate_failed") },
-            { """{"malay":"a","english":"b","carry":""}""" },
-            { """{"malay":"a","english":"c","carry":""}""" },
+            { """{"source":"a","translation":"b","carry":""}""" },
+            { """{"source":"a","translation":"c","carry":""}""" },
         )
         val t = translator(backend)
-        assertEquals("b", t.translate("k", models, request()).english)
+        assertEquals("b", t.translate("k", models, request()).text)
         // A one-off validation failure doesn't stop the schema being used next time.
         t.translate("k", models, request())
         assertEquals("json_schema", backend.calls[2].format!!.getString("type"))
@@ -157,31 +158,31 @@ class TranslatorTest {
     fun `a rate-limited model hands over to the next one`() = runBlocking {
         val backend = FakeBackend(
             { throw GroqException(429, "Rate limit reached for tokens per day", "rate_limit_exceeded", 600.0) },
-            { """{"malay":"a","english":"from the second model","carry":""}""" },
+            { """{"source":"a","translation":"from the second model","carry":""}""" },
         )
         val r = translator(backend).translate("k", models, request())
         assertEquals("openai/gpt-oss-20b", r.model)
-        assertEquals("from the second model", r.english)
+        assertEquals("from the second model", r.text)
     }
 
     @Test
     fun `models without schema support use JSON mode`() = runBlocking {
-        val backend = FakeBackend({ """{"malay":"a","english":"b","carry":""}""" })
+        val backend = FakeBackend({ """{"source":"a","translation":"b","carry":""}""" })
         translator(backend).translate("k", listOf("llama-3.3-70b-versatile"), request())
         assertEquals("json_object", backend.calls.single().format!!.getString("type"))
     }
 
     @Test
     fun `a plain-text answer is used as the translation`() = runBlocking {
-        val backend = FakeBackend({ "English: The Prophet said there is no faith without trust." })
+        val backend = FakeBackend({ "Translation: The Prophet said there is no faith without trust." })
         val r = translator(backend).translate("k", models, request())
-        assertEquals("The Prophet said there is no faith without trust.", r.english)
+        assertEquals("The Prophet said there is no faith without trust.", r.text)
         assertEquals("", r.carry)
     }
 
     @Test
     fun `noise gives an empty result`() = runBlocking {
-        val backend = FakeBackend({ """{"malay":"","english":"","carry":""}""" })
+        val backend = FakeBackend({ """{"source":"","translation":"","carry":""}""" })
         assertTrue(translator(backend).translate("k", models, request()).isEmpty)
     }
 
@@ -211,7 +212,7 @@ class TranslatorTest {
         val claude = FakeClaude({ "From Claude." })
         val t = Translator(groq, claude, sleep = {})
         val r = t.translate("k", models, request(), choice)
-        assertEquals("From Claude.", r.english)
+        assertEquals("From Claude.", r.text)
         assertEquals("", r.carry)
         assertEquals("claude-opus-5-5", r.model)
         assertTrue(groq.calls.isEmpty())
@@ -223,11 +224,12 @@ class TranslatorTest {
         val claude = FakeClaude({ "x" })
         val history = (1..50).map { Translator.Turn("Ayat $it.", "Line $it.", null) }
         Translator(FakeBackend(), claude, sleep = {})
-            .translate("k", models, request(carry = "Sidang Jumaat").copy(talk = "the Friday khutbah", history = history), choice)
-        assertTrue(claude.systems.single().contains("giving the Friday khutbah"))
+            .translate("k", models, request(carry = "Sidang Jumaat").copy(setting = "It is the Friday khutbah.", history = history), choice)
+        assertTrue(claude.systems.single().contains("speaking in Malay"))
+        assertTrue(claude.systems.single().contains("It is the Friday khutbah."))
         assertTrue(claude.systems.single().length < 800)
         assertTrue(claude.cached.single().contains("English: Line 50."))
-        assertTrue(claude.cached.single().contains("Malay: Ayat 1.")) // whole talk while under 80 lines
+        assertTrue(claude.cached.single().contains("Said: Ayat 1.")) // whole talk while under 80 lines
         assertTrue(claude.fresh.single().contains("Sidang Jumaat Rasulullah SAW bersabda"))
         assertTrue(claude.fresh.single().contains(">>"))
     }
@@ -236,28 +238,28 @@ class TranslatorTest {
     fun `Claude can hold back an unfinished sentence`() = runBlocking {
         val claude = FakeClaude({ "The Messenger of Allah ﷺ said there is no faith for one who has no trust.\n>> dan tidak ada" })
         val r = Translator(FakeBackend(), claude, sleep = {}).translate("k", models, request(), choice)
-        assertEquals("The Messenger of Allah ﷺ said there is no faith for one who has no trust.", r.english)
+        assertEquals("The Messenger of Allah ﷺ said there is no faith for one who has no trust.", r.text)
         assertEquals("dan tidak ada", r.carry)
-        assertEquals("Rasulullah SAW bersabda tidak ada iman bagi orang yang tidak ada amanah padanya", r.malay)
+        assertEquals("Rasulullah SAW bersabda tidak ada iman bagi orang yang tidak ada amanah padanya", r.source)
     }
 
     @Test
-    fun `Claude's English and Arabic paragraphs are split`() = runBlocking {
-        val claude = FakeClaude({ "There is no faith without trust.\n\nلا إيمان لمن لا أمانة له." })
-        val r = Translator(FakeBackend(), claude, sleep = {}).translate("k", models, request(TargetLang.BOTH, finish = true), choice)
-        assertEquals("There is no faith without trust.", r.english)
-        assertEquals("لا إيمان لمن لا أمانة له.", r.arabic)
-        assertTrue(claude.fresh.single().contains("English, then into Arabic"))
+    fun `Claude's two translations are split`() = runBlocking {
+        val claude = FakeClaude({ "There is no faith without trust.\n---\nلا إيمان لمن لا أمانة له." })
+        val r = Translator(FakeBackend(), claude, sleep = {}).translate("k", models, request(listOf("English", "Arabic"), finish = true), choice)
+        assertEquals("There is no faith without trust.", r.text)
+        assertEquals("لا إيمان لمن لا أمانة له.", r.text2)
+        assertTrue(claude.fresh.single().contains("into English, then write a line with only ---"))
         assertTrue(!claude.fresh.single().contains(">>")) // nothing held back at the end
     }
 
     @Test
     fun `a rejected Claude key falls back to Groq and is not retried`() = runBlocking {
-        val groqReply: (Call) -> String = { """{"malay":"a","english":"From Groq.","carry":""}""" }
+        val groqReply: (Call) -> String = { """{"source":"a","translation":"From Groq.","carry":""}""" }
         val groq = FakeBackend(groqReply, groqReply)
         val claude = FakeClaude({ throw ClaudeException(ClaudeException.Kind.AUTH, "Claude key rejected") })
         val t = Translator(groq, claude, sleep = {})
-        assertEquals("From Groq.", t.translate("k", models, request(), choice).english)
+        assertEquals("From Groq.", t.translate("k", models, request(), choice).text)
         assertTrue(t.claudeProblem!!.contains("rejected"))
         t.translate("k", models, request(), choice)
         assertEquals(1, claude.calls) // not tried again with the same key
@@ -265,18 +267,18 @@ class TranslatorTest {
 
     @Test
     fun `a declined passage goes to Groq without a warning`() = runBlocking {
-        val groq = FakeBackend({ """{"malay":"a","english":"From Groq.","carry":""}""" })
+        val groq = FakeBackend({ """{"source":"a","translation":"From Groq.","carry":""}""" })
         val claude = FakeClaude({ throw ClaudeException(ClaudeException.Kind.REFUSED, "declined") })
         val t = Translator(groq, claude, sleep = {})
-        assertEquals("From Groq.", t.translate("k", models, request(), choice).english)
+        assertEquals("From Groq.", t.translate("k", models, request(), choice).text)
         assertNull(t.claudeProblem)
     }
 
     @Test
     fun `without a Claude key only Groq is used`() = runBlocking {
-        val groq = FakeBackend({ """{"malay":"a","english":"From Groq.","carry":""}""" })
+        val groq = FakeBackend({ """{"source":"a","translation":"From Groq.","carry":""}""" })
         val claude = FakeClaude()
-        assertEquals("From Groq.", Translator(groq, claude, sleep = {}).translate("k", models, request(), null).english)
+        assertEquals("From Groq.", Translator(groq, claude, sleep = {}).translate("k", models, request(), null).text)
         assertEquals(0, claude.calls)
     }
 

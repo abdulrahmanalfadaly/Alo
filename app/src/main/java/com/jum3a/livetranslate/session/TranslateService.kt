@@ -75,7 +75,7 @@ class TranslateService : Service() {
                     }
                 }
                 Graph.engine.state
-                    .map { st -> st.entries.lastOrNull { it.hasTranslation }?.let { it.english ?: it.arabic } }
+                    .map { st -> st.entries.lastOrNull { it.hasTranslation }?.let { it.text ?: it.text2 } }
                     .distinctUntilChanged()
                     .collect { latest ->
                         if (latest != null) {
@@ -117,7 +117,7 @@ class TranslateService : Service() {
         )
         return NotificationCompat.Builder(this, App.CHANNEL_LIVE)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Translating Malay → English")
+            .setContentTitle(Graph.settings.value.let { "Translating ${it.fromLanguage?.name ?: "Auto"} → ${it.targets.joinToString(" + ") { t -> t.name }}" })
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(true)

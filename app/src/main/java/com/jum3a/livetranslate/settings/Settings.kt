@@ -17,21 +17,17 @@ enum class MicSource(val title: String, val short: String, val detail: String) {
     MIC("Standard mode", "Standard mic", "The phone's default microphone processing."),
 }
 
-/** What kind of talk it is: sets the context the AI gets for recognition and translation. */
+/**
+ * Optional mode: what kind of talk it is. General needs nothing; the others give the translator a
+ * line of context (and, for Malay speech, recognition hints for Whisper).
+ */
 enum class TalkType(val title: String, val detail: String, val topic: String, val hint: String) {
+    GENERAL("General", "Any speech, talk or conversation", "", ""),
     KHUTBAH(
-        "Khutbah", "Jumaat sermon at the mosque",
-        "Friday khutbah at a mosque in Malaysia, read in formal Malay over a loudspeaker, usually from the " +
-            "official text issued by JAKIM or the state religious department. Its usual order: the first khutbah " +
-            "opens in Arabic (praise of Allah, the shahadah, salawat on the Prophet ﷺ), then the call to taqwa " +
-            "(\"Sidang Jumaat yang dirahmati Allah sekalian, marilah kita…\") and the announced title " +
-            "(\"Mimbar pada hari ini akan membicarakan khutbah yang bertajuk…\"). The body quotes Quran verses " +
-            "(\"Firman Allah SWT dalam surah … ayat …\") and hadith (\"Sabda Rasulullah SAW\"), each recited in " +
-            "Arabic and then explained in Malay with \"yang bermaksud…\"; translate that Malay meaning as the " +
-            "content of the verse or hadith. It ends with practical points (\"Mengakhiri khutbah ini, mimbar " +
-            "ingin mengajak…\") and a short du'a. The second khutbah is mostly Arabic: salawat, du'a for the " +
-            "Muslims, and prayers for the Yang di-Pertuan Agong, the Sultan or Raja and the country; translate " +
-            "its Malay parts and mark the Arabic parts. Keep the dignified, formal register of a sermon.",
+        "Khutbah", "Friday sermon at the mosque",
+        "It is the Friday khutbah (sermon) at a mosque. It opens and closes with praise of Allah, salawat " +
+            "and du'a in Arabic, and quotes Quran verses and hadith, usually recited in Arabic and then " +
+            "explained in the speaker's language. Keep the dignified, formal register of a sermon.",
         "Khutbah Jumaat. Sidang Jumaat yang dirahmati Allah sekalian, marilah kita meningkatkan ketakwaan kepada " +
             "Allah SWT dengan melaksanakan segala suruhan-Nya dan meninggalkan segala larangan-Nya. Mimbar pada " +
             "hari ini akan membicarakan khutbah yang bertajuk. Firman Allah SWT dalam surah, ayat, yang " +
@@ -39,20 +35,15 @@ enum class TalkType(val title: String, val detail: String, val topic: String, va
             "solat, zakat, sedekah, amanah, ukhuwah, insya-Allah, Yang di-Pertuan Agong, Duli Yang Maha Mulia Sultan.",
     ),
     KULIAH(
-        "Kuliah", "Kuliah, ceramah or tazkirah",
-        "Islamic religious talk (kuliah, ceramah or tazkirah) in Malay at a mosque or surau in Malaysia. " +
-            "The speaker may quote the Quran and hadith in Arabic and tell stories.",
+        "Lesson", "Islamic lesson, kuliah or dars",
+        "It is an Islamic religious lesson or talk (kuliah, dars, ceramah). The speaker may quote the Quran " +
+            "and hadith in Arabic and tell stories.",
         "Kuliah agama. Tuan-tuan dan puan-puan yang dirahmati Allah. Firman Allah SWT, sabda Nabi SAW, insya-Allah.",
     ),
     UNIVERSITY(
-        "Lecture", "Academic class taught in Malay",
-        "University lecture in Malaysia taught in Malay. Technical and academic terms may be said in English.",
+        "Lecture", "Class or academic lecture",
+        "It is a university lecture. Technical and academic terms may be said in English.",
         "Kuliah universiti. Baiklah pelajar sekalian, hari ini kita akan belajar tentang",
-    ),
-    GENERAL(
-        "Other", "Speech, briefing or event in Malay",
-        "A talk, speech or meeting in Malay in Malaysia.",
-        "Assalamualaikum dan salam sejahtera. Tuan-tuan dan puan-puan, saya ingin menyentuh tentang",
     ),
 }
 
@@ -70,17 +61,7 @@ enum class ClaudeModel(val id: String, val title: String) {
     HAIKU("claude-haiku-5-5", "Haiku 5.5"),
 }
 
-/** The language(s) the Malay speech is translated into. */
-enum class TargetLang(val title: String, val english: Boolean, val arabic: Boolean) {
-    ENGLISH("English", english = true, arabic = false),
-    ARABIC("العربية", english = false, arabic = true),
-    BOTH("Both", english = true, arabic = true),
-}
-
 object Defaults {
-    /** The speech is always Malay. */
-    const val SOURCE_LANGUAGE = "ms"
-
     /** Tried in order; each has its own free quota on Groq, so the second extends the daily limit. */
     val ASR_MODELS = listOf("whisper-large-v3", "whisper-large-v3-turbo")
 
@@ -99,10 +80,15 @@ data class AppSettings(
     /** Optional Claude API key (Claude Console). When set, Claude translates and Groq is the backup. */
     val claudeKey: String = "",
     val claudeModel: ClaudeModel = ClaudeModel.OPUS,
-    val talkType: TalkType = TalkType.KHUTBAH,
+    val talkType: TalkType = TalkType.GENERAL,
+    /** Spoken language code, or [Languages.AUTO] to detect it. */
+    val from: String = Languages.AUTO,
+    /** Translation language code, or [Languages.AUTO] for the phone's language. */
+    val to: String = Languages.AUTO,
+    /** Optional second translation language code ("" = none). */
+    val to2: String = "",
     /** Optional names or words to expect (speaker, place, subject). Helps recognition and translation. */
     val notes: String = "",
-    val target: TargetLang = TargetLang.ENGLISH,
     val pace: Pace = Pace.BALANCED,
     val micSource: MicSource = MicSource.AUTO,
     /** Winner of "Find the best microphone"; used first by [MicSource.AUTO]. */
@@ -123,22 +109,23 @@ data class AppSettings(
     fun modelList(): List<String> =
         translationModels.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
 
-    /** Context for the translator. */
+    /** The spoken language, or null to detect it. */
+    val fromLanguage: Language? get() = Languages.find(from)
+
+    val toLanguage: Language get() = Languages.find(to) ?: Languages.phone()
+
+    /** The translation language(s): one, or two when a second one is set. */
+    val targets: List<Language>
+        get() = listOfNotNull(toLanguage, Languages.find(to2)?.takeIf { it != toLanguage })
+
+    /** Context for the translator: the mode's line plus anything the listener noted. */
     val topic: String
-        get() = talkType.topic + notes.trim().takeIf { it.isNotEmpty() }?.let { " Notes from the listener: $it" }.orEmpty()
+        get() = listOf(talkType.topic, notes.trim().takeIf { it.isNotEmpty() }?.let { "Notes from the listener: $it" }.orEmpty())
+            .filter { it.isNotBlank() }.joinToString(" ")
 
-    /** Short description of the talk for Claude, which needs no more than this. */
-    val claudeTalk: String
-        get() = when (talkType) {
-            TalkType.KHUTBAH -> "the Friday khutbah (sermon) at a mosque in Malaysia"
-            TalkType.KULIAH -> "a religious talk (kuliah or ceramah) at a mosque in Malaysia"
-            TalkType.UNIVERSITY -> "a university lecture in Malaysia"
-            TalkType.GENERAL -> "a talk in Malaysia"
-        } + notes.trim().takeIf { it.isNotEmpty() }?.let { " (the listener notes: $it)" }.orEmpty()
-
-    /** Vocabulary hint for Whisper. */
+    /** Vocabulary hint for Whisper. The mode hints are Malay, so they are only used for Malay speech. */
     val asrHint: String
-        get() = (talkType.hint + " " + notes.trim()).trim()
+        get() = ((if (from == "ms") talkType.hint else "") + " " + notes.trim()).trim()
 }
 
 class SettingsStore(context: Context) {
@@ -166,8 +153,15 @@ class SettingsStore(context: Context) {
             claudeKey = prefs.getString("claudeKey", d.claudeKey) ?: d.claudeKey,
             claudeModel = enumPref("claudeModel", d.claudeModel),
             talkType = enumPref("talkType", d.talkType),
+            // Before languages could be chosen, the app was Malay → English/Arabic: keep that for existing users.
+            from = prefs.getString("from", null) ?: if (prefs.contains("talkType")) "ms" else d.from,
+            to = prefs.getString("to", null) ?: when (prefs.getString("target", null)) {
+                "ARABIC" -> "ar"
+                "ENGLISH", "BOTH" -> "en"
+                else -> d.to
+            },
+            to2 = prefs.getString("to2", null) ?: if (prefs.getString("target", null) == "BOTH") "ar" else d.to2,
             notes = prefs.getString("notes", d.notes) ?: d.notes,
-            target = enumPref("target", d.target),
             pace = enumPref("pace", d.pace),
             micSource = enumPref("micSource", d.micSource),
             testedSource = prefs.getString("testedSource", null)
@@ -191,8 +185,11 @@ class SettingsStore(context: Context) {
         putString("claudeModel", s.claudeModel.name)
         putString("talkType", s.talkType.name)
         putString("notes", s.notes)
-        remove("language") // the speech is always Malay now
-        putString("target", s.target.name)
+        remove("language")
+        remove("target")
+        putString("from", s.from)
+        putString("to", s.to)
+        putString("to2", s.to2)
         putString("pace", s.pace.name)
         putString("micSource", s.micSource.name)
         if (s.testedSource != null) putString("testedSource", s.testedSource.name) else remove("testedSource")

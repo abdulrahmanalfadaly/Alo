@@ -22,6 +22,7 @@ import com.jum3a.livetranslate.audio.Segmenter
 import com.jum3a.livetranslate.audio.SegmenterParams
 import com.jum3a.livetranslate.settings.AppSettings
 import com.jum3a.livetranslate.settings.Defaults
+import com.jum3a.livetranslate.settings.Languages
 import com.jum3a.livetranslate.settings.MicSource
 import com.jum3a.livetranslate.settings.SettingsStore
 import kotlinx.coroutines.CancellationException
@@ -57,16 +58,20 @@ data class Entry(
     val id: Long,
     val time: Long,
     val durationMs: Long,
-    /** Malay as recognised by Whisper. */
+    /** The speech as recognised by Whisper. */
     val asr: String? = null,
-    /** Malay shown on screen: the recognised text, replaced by the interpreter's repaired version. */
-    val malay: String? = null,
-    val english: String? = null,
-    val arabic: String? = null,
+    /** The original text shown on screen: the recognised text, replaced by the interpreter's repaired version. */
+    val source: String? = null,
+    /** Translation into the first language. */
+    val text: String? = null,
+    /** Translation into the second language, if one is set. */
+    val text2: String? = null,
+    /** The spoken language Whisper detected (name), when it was detected. */
+    val lang: String? = null,
     val status: EntryStatus = EntryStatus.QUEUED,
     val error: String? = null,
 ) {
-    val hasTranslation: Boolean get() = !english.isNullOrBlank() || !arabic.isNullOrBlank()
+    val hasTranslation: Boolean get() = !text.isNullOrBlank() || !text2.isNullOrBlank()
 }
 
 data class Meter(
@@ -96,7 +101,7 @@ data class EngineState(
 
 /**
  * The live pipeline:
- *   microphone → (resample to 16 kHz) → [Segmenter] → utterance WAV → Whisper (Malay text) → LLM (English) → screen.
+ *   microphone → (resample to 16 kHz) → [Segmenter] → utterance WAV → Whisper (speech text) → Claude / Groq (translation) → screen.
  * Speech recognition and translation run as two queues so the next utterance can be
  * transcribed while the previous one is being translated.
  */
@@ -125,11 +130,11 @@ class Engine(
     private val asrCoolUntil = ConcurrentHashMap<String, Long>()
     private val asrDead: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    @Volatile private var lastMalay = ""
+    @Volatile private var lastSpeech = ""
     @Volatile private var transcriptFile: File? = null
 
     // Interpreter memory (only touched by the translation worker, apart from clear()).
-    /** Unfinished Malay held back from the last chunk, completed with the next one. */
+    /** Unfinished speech held back from the last chunk, completed with the next one. */
     @Volatile private var carry = ""
     /** The entry whose text the carry came from; a late flush is appended to it. */
     @Volatile private var carryEntryId = 0L
@@ -167,7 +172,7 @@ class Engine(
 
     fun clear() {
         audio.clear()
-        lastMalay = ""
+        lastSpeech = ""
         carry = ""
         summaryJob?.cancel()
         summary = ""
@@ -196,11 +201,11 @@ class Engine(
         appendLine("Jum3a Translate — ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())}")
         appendLine()
         for (e in _state.value.entries) {
-            if (e.malay == null && !e.hasTranslation) continue
+            if (e.source == null && !e.hasTranslation) continue
             appendLine("[${time.format(Date(e.time))}]")
-            e.english?.let { appendLine(it) }
-            e.arabic?.let { appendLine(it) }
-            e.malay?.let { appendLine("(Malay) $it") }
+            e.text?.let { appendLine(it) }
+            e.text2?.let { appendLine(it) }
+            e.source?.let { appendLine("(${e.lang ?: "Original"}) $it") }
             appendLine()
         }
     }
@@ -401,8 +406,9 @@ class Engine(
                     removeEntry(id)
                     continue
                 }
-                lastMalay = text
-                updateEntry(id) { it.copy(asr = text, malay = text, status = EntryStatus.TRANSLATING) }
+                lastSpeech = text
+                val lang = if (s.fromLanguage == null) Languages.byName(result.language)?.name else null
+                updateEntry(id) { it.copy(asr = text, source = text, lang = lang, status = EntryStatus.TRANSLATING) }
                 mtQueue.send(id)
             } catch (e: CancellationException) {
                 throw e
@@ -453,12 +459,12 @@ class Engine(
                 Translator.Request(
                     setting = s.topic,
                     summary = summary,
-                    previous = recentTurns(before = id, count = if (s.target.english && s.target.arabic) 2 else 3),
+                    previous = recentTurns(before = id, count = if (s.targets.size > 1) 2 else 3),
                     carry = carryIn,
-                    malay = asr,
-                    target = s.target,
+                    speech = asr,
+                    from = s.fromLanguage?.name ?: entry.lang.orEmpty(),
+                    targets = s.targets.map { it.name },
                     finish = !inOrder,
-                    talk = s.claudeTalk,
                     history = if (s.claudeKey.isBlank()) emptyList() else recentTurns(before = id, count = Int.MAX_VALUE),
                 ),
                 claudeChoice(s),
@@ -476,12 +482,12 @@ class Engine(
                     }
                 }
             }
-            lastMalay = "${r.malay} ${r.carry}".trim().ifBlank { lastMalay }
+            lastSpeech = "${r.source} ${r.carry}".trim().ifBlank { lastSpeech }
             if (r.isEmpty) {
                 removeEntry(id) // noise, or the whole chunk is held back to finish the sentence next time
             } else {
                 updateEntry(id) {
-                    it.copy(malay = r.malay.ifBlank { asr }, english = r.english, arabic = r.arabic, status = EntryStatus.DONE)
+                    it.copy(source = r.source.ifBlank { asr }, text = r.text, text2 = r.text2, status = EntryStatus.DONE)
                 }
                 find(id)?.let { saveToTranscript(it) }
                 maybeUpdateSummary(s)
@@ -493,7 +499,7 @@ class Engine(
                 // Keep the held-back words with this line, so Retry translates them together.
                 lastMtId = id
                 carry = ""
-                if (carryIn.isNotBlank()) updateEntry(id) { it.copy(asr = "$carryIn $asr", malay = "$carryIn $asr") }
+                if (carryIn.isNotBlank()) updateEntry(id) { it.copy(asr = "$carryIn $asr", source = "$carryIn $asr") }
             }
             updateEntry(id) { it.copy(status = EntryStatus.FAILED, error = "Translation failed: ${friendly(e)}") }
             if (e is GroqException && e.isAuth) _state.update { it.copy(error = friendly(e)) }
@@ -516,10 +522,10 @@ class Engine(
                     summary = summary,
                     previous = recentTurns(before = Long.MAX_VALUE, count = 2),
                     carry = "",
-                    malay = text,
-                    target = s.target,
+                    speech = text,
+                    from = s.fromLanguage?.name ?: line?.lang.orEmpty(),
+                    targets = s.targets.map { it.name },
                     finish = true,
-                    talk = s.claudeTalk,
                     history = if (s.claudeKey.isBlank()) emptyList() else recentTurns(before = Long.MAX_VALUE, count = Int.MAX_VALUE),
                 ),
                 claudeChoice(s),
@@ -528,21 +534,21 @@ class Engine(
             if (r.isEmpty) return
             if (line != null) {
                 updateEntry(line.id) {
-                    it.copy(malay = join(it.malay, r.malay), english = join(it.english, r.english), arabic = join(it.arabic, r.arabic))
+                    it.copy(source = join(it.source, r.source), text = join(it.text, r.text), text2 = join(it.text2, r.text2))
                 }
             } else {
                 val added = Entry(
                     ids.incrementAndGet(), System.currentTimeMillis(), 0, asr = text,
-                    malay = r.malay, english = r.english, arabic = r.arabic, status = EntryStatus.DONE,
+                    source = r.source, text = r.text, text2 = r.text2, status = EntryStatus.DONE,
                 )
                 _state.update { it.copy(entries = it.entries + added) }
             }
-            saveToTranscript(Entry(0, System.currentTimeMillis(), 0, malay = r.malay, english = r.english, arabic = r.arabic))
+            saveToTranscript(Entry(0, System.currentTimeMillis(), 0, source = r.source, text = r.text, text2 = r.text2, lang = line?.lang))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // Keep the words visible even if the translation failed.
-            if (line != null) updateEntry(line.id) { it.copy(malay = join(it.malay, text)) }
+            if (line != null) updateEntry(line.id) { it.copy(source = join(it.source, text)) }
         }
     }
 
@@ -569,7 +575,7 @@ class Engine(
         _state.value.entries
             .filter { it.id < before && it.status == EntryStatus.DONE && it.hasTranslation }
             .takeLast(count)
-            .map { Translator.Turn(it.malay.orEmpty(), it.english, it.arabic) }
+            .map { Translator.Turn(it.source.orEmpty(), it.text, it.text2) }
 
     private fun lastDoneId(before: Long): Long =
         _state.value.entries.lastOrNull { it.id < before && it.status == EntryStatus.DONE }?.id ?: 0L
@@ -582,7 +588,7 @@ class Engine(
      * the backup model (separate quota) is used until the main one is available again.
      */
     private suspend fun transcribe(s: AppSettings, wav: ByteArray, prompt: String): AsrResult {
-        val language = Defaults.SOURCE_LANGUAGE
+        val language = s.fromLanguage?.code // null: Whisper detects the language
         var failures = 0
         var limitWaits = 0
         var lastError: Exception? = null
@@ -631,7 +637,7 @@ class Engine(
     private fun whisperPrompt(s: AppSettings): String {
         // Whisper reads at most ~224 tokens of prompt: the latest words matter most, so they go last
         // and the vocabulary hint is trimmed to fit around them.
-        val tail = lastMalay.takeLast(250).trim()
+        val tail = lastSpeech.takeLast(250).trim()
         val hint = s.asrHint.trim().take(560 - tail.length)
         return "$hint $tail".trim()
     }
@@ -643,7 +649,7 @@ class Engine(
                 File(dir, SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date(e.time)) + ".txt")
             }.also { transcriptFile = it }
             val t = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(e.time))
-            val lines = listOfNotNull(e.english, e.arabic, e.malay?.let { "(Malay) $it" }).joinToString("\n")
+            val lines = listOfNotNull(e.text, e.text2, e.source?.let { "(${e.lang ?: "Original"}) $it" }).joinToString("\n")
             file.appendText("[$t]\n$lines\n\n")
         }
     }
