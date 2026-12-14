@@ -1,9 +1,14 @@
 name: Build & publish APK
 
-# Releases are normally built and published from the PC with scripts/release.ps1 (much faster).
-# This workflow is a manual backup only: Actions → "Build & publish APK" → Run workflow.
-# It publishes "Version X" as a GitHub Release; the app on the phone checks the latest release.
+# Every push to main builds a signed APK and publishes it as a GitHub Release "Version X".
+# The app on the phone checks the latest release and offers to update.
+# (scripts/release.ps1 can do the same from the PC, but it is heavy for a laptop.)
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "scripts/**"
   workflow_dispatch:
 
 permissions:

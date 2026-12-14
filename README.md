@@ -22,8 +22,8 @@ and following along in English.
   Quran recitation is marked, never quoted from memory; the speaker's explanation is translated.
 - Works with the screen off (foreground service), keeps the screen on if you prefer, saves every
   transcript on the phone, and can share it as text.
-- **Updates itself from GitHub**: `scripts/release.ps1` builds a signed APK on the PC and publishes
-  it as a GitHub release. The app shows *Update available → Update → Install*.
+- **Updates itself from GitHub**: every push to `main` builds a signed APK and publishes it as a
+  release. The app shows *Update available → Update → Install*.
 
 ## One-time setup on the phone
 
@@ -51,13 +51,13 @@ Check your own key's limits at console.groq.com → Settings → Limits.
 ## Development loop
 
 ```
-edit code → raise appVersion → commit → .\scripts\release.ps1 → phone: Update → Install
+edit code → raise appVersion → git push → GitHub Actions builds "Version 2.x" → phone: Update → Install
 ```
 
-- `scripts/release.ps1` runs the tests, builds the signed APK on this PC, pushes the commit and
-  publishes "Version X" on GitHub. It reads the signing key from `keystore.properties` in the
-  project or from `%USERPROFILE%\Jum3a-signing-key`. GitHub Actions no longer builds on push
-  (it was slow); the workflow is kept as a manual backup.
+- Workflow: `.github/workflows/release.yml`.
+- `scripts/release.ps1` can build and publish from the PC instead (same numbering), but it keeps
+  a laptop busy for several minutes. It reads the signing key from `keystore.properties` in the
+  project or from `%USERPROFILE%\Jum3a-signing-key`.
 
 - Version people see: `appVersion` in `gradle.properties` (2.3 for new features, 2.2.1 for fixes).
   If that version was already released, .1, .2… is added so two releases never share a name.
