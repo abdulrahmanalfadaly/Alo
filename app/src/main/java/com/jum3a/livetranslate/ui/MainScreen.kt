@@ -8,8 +8,8 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -77,6 +77,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -238,7 +240,8 @@ private fun EntryItem(e: Entry, settings: AppSettings) {
     val time = remember(e.time) { SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(e.time)) }
     val targets = settings.targets
 
-    // When Claude rewrites this line, it glows gold for a moment so the change is easy to see.
+    // When Claude corrects this line, the "updated" mark glows for a moment (the changed sentence
+    // itself is highlighted and retyped by TranslationText).
     val glow = remember { Animatable(0f) }
     var shownEdits by remember { mutableStateOf(e.edits) }
     LaunchedEffect(e.edits) {
@@ -252,9 +255,6 @@ private fun EntryItem(e: Entry, settings: AppSettings) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Gold.copy(alpha = 0.22f * glow.value))
-            .border(1.dp, Gold.copy(alpha = 0.7f * glow.value), RoundedCornerShape(12.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -272,10 +272,10 @@ private fun EntryItem(e: Entry, settings: AppSettings) {
             }
         }
         Spacer(Modifier.height(2.dp))
-        e.text?.let { Crossfade(it, animationSpec = tween(500), label = "text") { t -> TranslationText(t, targets.first().rtl, scale) } }
+        e.text?.let { TranslationText(it, targets.first().rtl, scale) }
         e.text2?.let {
             if (e.text != null) Spacer(Modifier.height(6.dp))
-            Crossfade(it, animationSpec = tween(500), label = "text2") { t -> TranslationText(t, targets.getOrNull(1)?.rtl ?: false, scale) }
+            TranslationText(it, targets.getOrNull(1)?.rtl ?: false, scale)
         }
         if (!e.hasTranslation && e.status != EntryStatus.FAILED) {
             Text(
@@ -314,16 +314,51 @@ private fun EntryItem(e: Entry, settings: AppSettings) {
 
 @Composable
 private fun TranslationText(text: String, rtl: Boolean, scale: Float) {
+    // Only the part that changed moves: new words are typed out, a corrected sentence is highlighted
+    // and retyped, and a line that changed almost entirely fades in again.
+    val last = remember { object { var text = text } }
+    val change = remember(text) { TextChange.of(last.text, text).also { last.text = text } }
+    val typed = remember(text) { Animatable(0f) }
+    val glow = remember(text) { Animatable(if (change?.correction == true) 1f else 0f) }
+    val fade = remember(text) { Animatable(if (change?.whole == true) 0f else 1f) }
+    LaunchedEffect(text) {
+        val c = change ?: return@LaunchedEffect
+        if (c.whole) {
+            launch { fade.animateTo(1f, tween(500)) }
+        } else {
+            val chars = c.typeEnd - c.typeStart
+            typed.animateTo(chars.toFloat(), tween((chars * 28).coerceAtMost(1600), easing = LinearEasing))
+        }
+        if (c.correction) glow.animateTo(0f, tween(1500))
+    }
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val styled = buildAnnotatedString {
+        append(text)
+        // Anything Claude says that isn't a translation is in [brackets]: shown quieter.
+        for (m in NOTE.findAll(text)) addStyle(SpanStyle(color = dim, fontStyle = FontStyle.Italic), m.range.first, m.range.last + 1)
+        val c = change ?: return@buildAnnotatedString
+        if (c.whole) {
+            addStyle(SpanStyle(background = Gold.copy(alpha = 0.28f * glow.value)), 0, text.length)
+            return@buildAnnotatedString
+        }
+        val shownUntil = (c.typeStart + typed.value.toInt()).coerceAtMost(c.typeEnd)
+        if (c.correction && shownUntil > c.highlightStart) {
+            addStyle(SpanStyle(background = Gold.copy(alpha = 0.28f * glow.value)), c.highlightStart, shownUntil)
+        }
+        if (shownUntil < c.typeEnd) addStyle(SpanStyle(color = Color.Transparent), shownUntil, c.typeEnd)
+    }
     Text(
-        text,
+        styled,
         fontSize = ((if (rtl) 21 else 19) * scale).sp,
         lineHeight = ((if (rtl) 34 else 27) * scale).sp,
         fontWeight = FontWeight.Medium,
         color = MaterialTheme.colorScheme.onBackground,
         style = LocalTextStyle.current.copy(textDirection = if (rtl) TextDirection.Rtl else TextDirection.Content),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().alpha(fade.value),
     )
 }
+
+private val NOTE = Regex("\\[[^\\]\n]*]")
 
 @Composable
 private fun ListeningFooter() {

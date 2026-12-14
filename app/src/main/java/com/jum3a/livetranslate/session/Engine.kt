@@ -125,7 +125,8 @@ class Engine(
     val meter: StateFlow<Meter> = _meter.asStateFlow()
 
     private val translator = Translator(groq, claude)
-    private val audio = ConcurrentHashMap<Long, ByteArray>()
+    /** Each piece's audio (16 kHz PCM) until it has been recognised. */
+    private val audio = ConcurrentHashMap<Long, ShortArray>()
     private val asrQueue = Channel<Long>(Channel.UNLIMITED)
     private val mtQueue = Channel<Long>(Channel.UNLIMITED)
     private val ids = AtomicLong(0)
@@ -382,7 +383,6 @@ class Engine(
 
     private fun onSegment(seg: Segment, startWall: Long) {
         val norm = AudioUtil.normalize(seg.samples, seg.speechRms, MAX_BOOST_DB)
-        val wav = AudioUtil.wav(norm.pcm, seg.sampleRate)
         val id = ids.incrementAndGet()
 
         // If the internet is down for a long time, don't hold unlimited audio in memory.
@@ -391,7 +391,7 @@ class Engine(
             audio.remove(oldest)
             updateEntry(oldest) { it.copy(status = EntryStatus.FAILED, error = "Skipped: fell too far behind (check your internet)") }
         }
-        audio[id] = wav
+        audio[id] = norm.pcm
         _state.update {
             it.copy(
                 entries = it.entries + Entry(id, startWall + seg.startOffsetMs, seg.durationMs),
@@ -403,45 +403,111 @@ class Engine(
 
     // ---------------------------------------------------------------- workers
 
+    /**
+     * Recognises speech piece by piece. Pieces that piled up while waiting (Groq's free limit, slow
+     * internet) are sent together in one request, so recognition catches up instead of falling
+     * further behind.
+     */
     private suspend fun asrWorker() {
-        for (id in asrQueue) {
-            val wav = audio[id] ?: continue
-            if (find(id) == null) {
-                audio.remove(id)
+        var next: Long? = null
+        while (true) {
+            val first = next ?: asrQueue.receive()
+            next = null
+            if (audio[first] == null) continue
+            if (find(first) == null) {
+                audio.remove(first)
                 continue
             }
-            val s = settings.value
-            updateEntry(id) { it.copy(status = EntryStatus.TRANSCRIBING, error = null) }
-            try {
-                val prompt = whisperPrompt(s)
-                val asrLanguage = s.fromLanguage?.code ?: autoLanguage()
-                val result = transcribe(s, wav, prompt, asrLanguage)
-                audio.remove(id)
-                val text = AsrFilter.clean(result, prompt)
-                if (text.isBlank()) {
-                    removeEntry(id)
+            awaitAsrModel()
+            val batch = mutableListOf(first)
+            var samples = audio[first]?.size ?: 0
+            while (true) {
+                val id = asrQueue.tryReceive().getOrNull() ?: break
+                val pcm = audio[id]
+                if (pcm == null || find(id) == null) {
+                    audio.remove(id)
                     continue
                 }
-                lastSpeech = text
-                val lang = if (s.fromLanguage == null) {
-                    (Languages.byName(result.language) ?: Languages.find(asrLanguage))?.also { l ->
-                        if (asrLanguage == null) synchronized(detected) {
-                            detected.addLast(l.code)
-                            while (detected.size > 3) detected.removeFirst()
-                        }
-                    }?.name
-                } else {
-                    null
+                // Only later pieces join, and only up to Whisper's 30 s window; the rest waits its turn.
+                if (id < batch.last() || samples + pcm.size > MAX_MERGE_SAMPLES) {
+                    next = id
+                    break
                 }
-                updateEntry(id) { it.copy(asr = text, source = text, lang = lang, status = EntryStatus.TRANSLATING) }
-                mtQueue.send(id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                updateEntry(id) { it.copy(status = EntryStatus.FAILED, error = friendly(e)) }
-                if (e is GroqException && e.isAuth) _state.update { it.copy(error = friendly(e)) }
+                batch += id
+                samples += pcm.size
             }
+            transcribeBatch(batch)
         }
+    }
+
+    /** Waits (showing why) while every speech-recognition model is at Groq's free limit. */
+    private suspend fun awaitAsrModel() {
+        while (true) {
+            val now = System.currentTimeMillis()
+            val live = Defaults.ASR_MODELS.filter { it !in asrDead }
+            if (live.isEmpty() || live.any { (asrCoolUntil[it] ?: 0L) <= now }) return
+            val waitMs = (live.minOf { asrCoolUntil[it] ?: now } - now).coerceIn(1_000L, 60_000L)
+            _state.update { it.copy(notice = "Groq free limit reached — waiting ${(waitMs + 999) / 1000}s…") }
+            delay(waitMs)
+        }
+    }
+
+    private suspend fun transcribeBatch(batch: List<Long>) {
+        val id = batch.first()
+        val s = settings.value
+        for (b in batch) updateEntry(b) { it.copy(status = EntryStatus.TRANSCRIBING, error = null) }
+        try {
+            val pcm = joinAudio(batch.mapNotNull { audio[it] })
+            val wav = AudioUtil.wav(pcm, AudioCapture.SAMPLE_RATE)
+            val prompt = whisperPrompt(s)
+            val asrLanguage = s.fromLanguage?.code ?: autoLanguage()
+            val result = transcribe(s, wav, prompt, asrLanguage)
+            batch.forEach { audio.remove(it) }
+            // The merged pieces become one line.
+            if (batch.size > 1) {
+                val rest = batch.drop(1).mapNotNull { find(it) }
+                batch.drop(1).forEach { removeEntry(it) }
+                updateEntry(id) { e -> e.copy(durationMs = e.durationMs + rest.sumOf { it.durationMs }) }
+            }
+            val text = AsrFilter.clean(result, prompt)
+            if (text.isBlank()) {
+                removeEntry(id)
+                return
+            }
+            lastSpeech = text
+            val lang = if (s.fromLanguage == null) {
+                (Languages.byName(result.language) ?: Languages.find(asrLanguage))?.also { l ->
+                    if (asrLanguage == null) synchronized(detected) {
+                        detected.addLast(l.code)
+                        while (detected.size > 3) detected.removeFirst()
+                    }
+                }?.name
+            } else {
+                null
+            }
+            updateEntry(id) { it.copy(asr = text, source = text, lang = lang, status = EntryStatus.TRANSLATING) }
+            mtQueue.send(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Each piece keeps its own audio, so Retry works on any of them.
+            for (b in batch) updateEntry(b) { it.copy(status = EntryStatus.FAILED, error = friendly(e)) }
+            if (e is GroqException && e.isAuth) _state.update { it.copy(error = friendly(e)) }
+        }
+    }
+
+    /** Pieces back to back, with a short silence between them so words don't run together. */
+    private fun joinAudio(pieces: List<ShortArray>): ShortArray {
+        if (pieces.size == 1) return pieces[0]
+        val gap = AudioCapture.SAMPLE_RATE * MERGE_GAP_MS / 1000
+        val out = ShortArray(pieces.sumOf { it.size } + gap * (pieces.size - 1))
+        var pos = 0
+        pieces.forEachIndexed { i, p ->
+            if (i > 0) pos += gap
+            p.copyInto(out, pos)
+            pos += p.size
+        }
+        return out
     }
 
     /**
@@ -799,6 +865,9 @@ class Engine(
 
     companion object {
         private const val MAX_BACKLOG = 40
+        /** Pieces sent together in one recognition request: at most 28 s of audio. */
+        private const val MAX_MERGE_SAMPLES = AudioCapture.SAMPLE_RATE * 28
+        private const val MERGE_GAP_MS = 300
         /** Held-back speech is translated on its own once the speaker has been quiet this long… */
         private const val CARRY_QUIET_MS = 3_000L
         /** …or once it has waited this long in any case. */

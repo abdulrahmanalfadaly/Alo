@@ -60,16 +60,15 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
 
     internal fun system(context: String, from: String, mode: Mode = Mode.BALANCED) = buildString {
         val pace = when (mode) {
-            Mode.FAST -> "captures it a second or two at a time, and you translate each piece for a listener the moment " +
-                "it arrives: speed matters most."
+            Mode.FAST -> "captures it a second or two at a time, and you translate each piece for a listener the moment it arrives."
             Mode.BALANCED -> "captures it a few seconds at a time, and you translate each piece for a listener as soon as it arrives."
-            Mode.ACCURATE -> "captures it in long pieces, and you translate them for a listener who wants the most accurate, " +
-                "natural translation: take the time to get the meaning and the wording right."
+            Mode.ACCURATE -> "captures it in long pieces, and you translate them for a listener as accurately and naturally as you can."
         }
         appendLine("You are a live interpreter. Someone is speaking${if (from.isBlank()) "" else " in $from"}; speech recognition $pace")
         appendLine(
             "The transcript has recognition errors and cuts sentences anywhere. Use everything said so far to understand " +
-                "what the speaker means, and write clear, natural sentences. Never repeat what you already translated.",
+                "what the speaker means, and write clear, natural sentences. Never repeat what you already translated. " +
+                "Anything you say that isn't translation goes in [brackets].",
         )
         append(
             "When the speaker recites the Quran, a hadith or a du'a in Arabic, do not quote or reconstruct it from memory: " +
@@ -119,17 +118,15 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
         appendLine()
         append("Translate the new speech into ${targets[0]}")
         if (two) append(" and into ${targets[1]}")
-        if (mode == Mode.FAST) append(" right away, even if it is only part of a sentence")
+        if (mode == Mode.FAST) append(" right away, even mid-sentence")
         append(". Reply with only <new>${targets[0]} translation</new>")
         if (two) append(" <new2>${targets[1]} translation</new2>")
         append(".")
         val previousTags = "<previous>…</previous>" + (if (two) " <previous2>…</previous2>" else "")
         if (previous != null && mode == Mode.FAST) {
             append(
-                " The pieces are short and often stop mid-sentence. If the new speech continues the sentence of the previous " +
-                    "piece, put that whole sentence so far in $previousTags, corrected now that you hear more, and leave <new> " +
-                    "empty; use <new> only for words that start a new sentence. If your translation of the previous piece was " +
-                    "wrong, correct it in <previous> as well.",
+                " You may rewrite the previous piece in $previousTags; if the new speech continues its sentence, put the whole " +
+                    "sentence there and leave <new> empty.",
             )
         } else if (previous != null) {
             append(
@@ -141,10 +138,7 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
             )
         }
         if (canWait) {
-            append(
-                " If the new speech stops in the middle of a thought and you need the rest to translate it well, reply with " +
-                    "only <wait/> instead: this speech will come back to you together with the next piece.",
-            )
+            append(" If it stops mid-thought, you may reply only <wait/> to get it again with the next piece.")
         }
     }
 
