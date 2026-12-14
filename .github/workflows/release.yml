@@ -1,12 +1,9 @@
 name: Build & publish APK
 
-# Every push to main builds a signed APK and publishes it as a GitHub Release named
-# "build-N". The app on your phone checks the latest release and offers to update.
+# Releases are normally built and published from the PC with scripts/release.ps1 (much faster).
+# This workflow is a manual backup only: Actions → "Build & publish APK" → Run workflow.
+# It publishes "Version X" as a GitHub Release; the app on the phone checks the latest release.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**.md"
   workflow_dispatch:
 
 permissions:
@@ -30,21 +27,23 @@ jobs:
       # v5 on purpose: v6 makes its caching part proprietary with separate terms of use.
       - uses: gradle/actions/setup-gradle@v5
 
-      # Build number = run number + 1, so CI builds always outrank a local "build 1" APK. It only
-      # orders releases; the version people see is appVersion from gradle.properties. If that
-      # version was already released, .1, .2… is added so two releases never share a name.
+      # Build number = highest released build + 1 (same rule as scripts/release.ps1). It only orders
+      # releases; the version people see is appVersion from gradle.properties. If that version was
+      # already released, .1, .2… is added so two releases never share a name.
       - name: Set build number and version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "BUILD=$((GITHUB_RUN_NUMBER + 1))" >> "$GITHUB_ENV"
+          LAST=$(gh release list --limit 200 --json tagName --jq '.[].tagName' | grep -oE '[0-9]+$' | sort -n | tail -1)
+          BUILD=$(( ${LAST:-0} + 1 ))
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
           BASE=$(grep -E '^appVersion=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')
           [ -n "$BASE" ] || BASE="1.0"
           EXISTING=$(gh release list --limit 200 --json name --jq '.[].name')
           VERSION="$BASE"; n=0
           while printf '%s\n' "$EXISTING" | grep -qxF "Version $VERSION"; do n=$((n+1)); VERSION="$BASE.$n"; done
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Version $VERSION (build $((GITHUB_RUN_NUMBER + 1)))"
+          echo "Version $VERSION (build $BUILD)"
 
       - name: Restore signing key
         env:
