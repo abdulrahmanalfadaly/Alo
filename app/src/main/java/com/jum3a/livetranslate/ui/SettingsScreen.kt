@@ -495,6 +495,7 @@ private fun DisplayCard(s: AppSettings, store: SettingsStore) {
 
 @Composable
 private fun UpdatesCard(s: AppSettings, store: SettingsStore) {
+    val context = LocalContext.current
     val update by Graph.updates.state.collectAsStateWithLifecycle()
     SettingsCard("Updates") {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -503,7 +504,7 @@ private fun UpdatesCard(s: AppSettings, store: SettingsStore) {
                 val label = when (val u = update) {
                     is UpdateState.Checking -> "Checking…"
                     is UpdateState.UpToDate -> "Up to date"
-                    is UpdateState.Available -> "Build ${u.release.build} available"
+                    is UpdateState.Available -> "Build ${u.release.build} is available"
                     is UpdateState.Downloading -> "Downloading ${(u.progress * 100).roundToInt()}%"
                     is UpdateState.Ready -> "Ready to install"
                     is UpdateState.Failed -> u.message
@@ -513,11 +514,32 @@ private fun UpdatesCard(s: AppSettings, store: SettingsStore) {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 }
             }
-            OutlinedButton(
-                onClick = { Graph.updates.check(userInitiated = true) },
-                enabled = update !is UpdateState.Checking && update !is UpdateState.Downloading,
-                border = goldBorder(),
-            ) { Text("Check") }
+            // One button that does the next step: check → update (download) → install.
+            when (val u = update) {
+                is UpdateState.Available -> Button(onClick = { Graph.updates.download(u.release) }) { Text("Update") }
+                is UpdateState.Ready -> Button(onClick = { Graph.updates.install(context) }) { Text("Install") }
+                is UpdateState.Downloading -> OutlinedButton(onClick = {}, enabled = false, border = goldBorder()) { Text("Downloading") }
+                else -> OutlinedButton(
+                    onClick = { Graph.updates.check(userInitiated = true) },
+                    enabled = update !is UpdateState.Checking,
+                    border = goldBorder(),
+                ) { Text("Check") }
+            }
+        }
+        (update as? UpdateState.Downloading)?.let { u ->
+            LinearProgressIndicator(
+                progress = { u.progress },
+                color = Gold,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+            )
+        }
+        if (update is UpdateState.Ready && !context.packageManager.canRequestPackageInstalls()) {
+            Text(
+                "First time only: Android will ask you to allow installs from this app. Turn it on, come back and tap Install again.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         ToggleRow("Check when app opens", s.autoUpdateCheck) { v -> store.update { it.copy(autoUpdateCheck = v) } }
     }
