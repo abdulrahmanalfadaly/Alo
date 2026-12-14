@@ -409,8 +409,7 @@ How to translate:
 - Translate the meaning, in fluent complete sentences, not word for word. Be faithful and complete: no summarising, no additions, no commentary or notes.
 - Use PREVIOUS and NOTES to resolve pronouns, references and ambiguous words, and keep names and terminology the same as you translated them before.
 - Leave out pure fillers and stammered repetitions when they add nothing.
-- Use the natural register of the target language for this kind of talk. Keep religious and technical terms recognisable.
-- Quran verses, hadith or du'a recited in Arabic: never reproduce, reconstruct or quote them from memory. Write [Quran recitation] (or [Hadith], [Du'a]) in the target language, adding the surah and verse only if the speaker names them. Then translate the speaker's own explanation as usual.
+- Use the natural register of the target language for this kind of talk. Keep technical terms recognisable.
 - If the speech is already in the target language, give it back cleaned up.
 - If the text is only noise, music or unintelligible, return empty strings.
 

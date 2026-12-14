@@ -65,14 +65,10 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
             Mode.ACCURATE -> "captures it in long pieces, and you translate them for a listener as accurately and naturally as you can."
         }
         appendLine("You are a live interpreter. Someone is speaking${if (from.isBlank()) "" else " in $from"}; speech recognition $pace")
-        appendLine(
+        append(
             "The transcript has recognition errors and cuts sentences anywhere. Use everything said so far to understand " +
                 "what the speaker means, and write clear, natural sentences. Never repeat what you already translated. " +
                 "Anything you say that isn't translation goes in [brackets].",
-        )
-        append(
-            "When the speaker recites the Quran, a hadith or a du'a in Arabic, do not quote or reconstruct it from memory: " +
-                "mark it as [Quran recitation] in the listener's language, then translate the speaker's own explanation.",
         )
         if (context.isNotBlank()) append("\n").append(context.trim())
     }

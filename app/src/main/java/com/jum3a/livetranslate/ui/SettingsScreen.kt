@@ -139,8 +139,7 @@ fun SettingsScreen(onBack: () -> Unit) {
         Box(
             Modifier
                 .padding(padding)
-                .fillMaxSize()
-                .starPattern(),
+                .fillMaxSize(),
         ) {
             Column(
                 Modifier
@@ -219,7 +218,7 @@ private fun KeyCard(s: AppSettings, store: SettingsStore) {
                 Text(
                     (if (ok) "✓ " else "✗ ") + msg,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (ok) Mint else MaterialTheme.colorScheme.error,
+                    color = if (ok) Live else MaterialTheme.colorScheme.error,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -274,7 +273,7 @@ private fun ClaudeCard(s: AppSettings, store: SettingsStore) {
                 Text(
                     (if (ok) "✓ " else "✗ ") + msg,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (ok) Mint else MaterialTheme.colorScheme.error,
+                    color = if (ok) Live else MaterialTheme.colorScheme.error,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -382,7 +381,7 @@ private fun MicrophoneCard(s: AppSettings, store: SettingsStore, running: Boolea
                     ) { Text("Find best mic") }
                     val status = when {
                         t is MicTestUi.Done && t.best == null -> "No clear speech" to MaterialTheme.colorScheme.error
-                        s.testedSource != null -> "✓ ${s.testedSource.chip}" to Mint
+                        s.testedSource != null -> "✓ ${s.testedSource.chip}" to Live
                         else -> null
                     }
                     status?.let { (text, color) ->
@@ -561,7 +560,7 @@ private fun AdvancedCard(s: AppSettings, store: SettingsStore) {
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OrnamentHeading("Advanced", Modifier.weight(1f))
+            SectionHeading("Advanced", Modifier.weight(1f))
             Icon(
                 painterResource(R.drawable.ic_expand),
                 contentDescription = if (open) "Collapse" else "Expand",
@@ -634,7 +633,7 @@ private fun Footer() {
 @Composable
 private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column {
-        OrnamentHeading(title, Modifier.padding(start = 2.dp, bottom = 10.dp))
+        SectionHeading(title, Modifier.padding(start = 2.dp, bottom = 10.dp))
         CardBody(content = content)
     }
 }
@@ -670,10 +669,6 @@ private fun ChoiceTile(selected: Boolean, label: String, modifier: Modifier, onC
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (selected) {
-                StarGlyph(9.dp)
-                Spacer(Modifier.width(8.dp))
-            }
             Text(
                 label,
                 style = MaterialTheme.typography.bodyLarge,
@@ -718,7 +713,6 @@ private fun <T> ChipChoices(options: List<Pair<T, String>>, selected: T, onSelec
                 selected = sel,
                 onClick = { onSelect(value) },
                 label = { Text(label) },
-                leadingIcon = if (sel) ({ StarGlyph(8.dp) }) else null,
                 shape = RoundedCornerShape(12.dp),
                 colors = FilterChipDefaults.filterChipColors(
                     containerColor = Color.Transparent,

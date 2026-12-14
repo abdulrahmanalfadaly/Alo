@@ -23,23 +23,6 @@ enum class MicSource(val title: String, val short: String, val detail: String) {
  */
 enum class TalkType(val title: String, val detail: String, val topic: String, val hint: String) {
     GENERAL("General", "Any speech, talk or conversation", "", ""),
-    KHUTBAH(
-        "Khutbah", "Friday sermon at the mosque",
-        "It is the Friday khutbah (sermon) at a mosque. It opens and closes with praise of Allah, salawat " +
-            "and du'a in Arabic, and quotes Quran verses and hadith, usually recited in Arabic and then " +
-            "explained in the speaker's language. Keep the dignified, formal register of a sermon.",
-        "Khutbah Jumaat. Sidang Jumaat yang dirahmati Allah sekalian, marilah kita meningkatkan ketakwaan kepada " +
-            "Allah SWT dengan melaksanakan segala suruhan-Nya dan meninggalkan segala larangan-Nya. Mimbar pada " +
-            "hari ini akan membicarakan khutbah yang bertajuk. Firman Allah SWT dalam surah, ayat, yang " +
-            "bermaksud. Sabda Rasulullah SAW. Kaum muslimin, muslimat, ummah, akidah, syariah, akhlak, ibadah, " +
-            "solat, zakat, sedekah, amanah, ukhuwah, insya-Allah, Yang di-Pertuan Agong, Duli Yang Maha Mulia Sultan.",
-    ),
-    KULIAH(
-        "Lesson", "Islamic lesson, kuliah or dars",
-        "It is an Islamic religious lesson or talk (kuliah, dars, ceramah). The speaker may quote the Quran " +
-            "and hadith in Arabic and tell stories.",
-        "Kuliah agama. Tuan-tuan dan puan-puan yang dirahmati Allah. Firman Allah SWT, sabda Nabi SAW, insya-Allah.",
-    ),
     UNIVERSITY(
         "Lecture", "Class or academic lecture",
         "It is a university lecture. Technical and academic terms may be said in English.",

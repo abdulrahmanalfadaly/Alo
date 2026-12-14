@@ -1,7 +1,6 @@
 # Alo
 
-Live **Malay → English** translation for Android, built for sitting in a Friday khutbah or a Malay lecture
-and following along in English.
+Live speech translation for Android: point the phone at a speaker and follow along in your own language.
 
 - **Tunes itself to the room:** learns the background noise and the speaker's voice level and puts the
   speech threshold between them, boosts soft voices up to +40 dB with a soft limiter, and sends longer
@@ -18,8 +17,7 @@ and following along in English.
   automatic fallback to other free models) first repairs the speech-recognition errors, then
   translates only complete sentences, holding back a sentence that is cut off mid-way until its end
   arrives. It sees the last few lines and a running summary of the talk (topic, names, terms), so
-  references and terminology stay consistent. Arabic is Modern Standard Arabic in khutbah style.
-  Quran recitation is marked, never quoted from memory; the speaker's explanation is translated.
+  references and terminology stay consistent.
 - Works with the screen off (foreground service), keeps the screen on if you prefer, saves every
   transcript on the phone, and can share it as text.
 - **Updates itself from GitHub**: every push to `main` builds a signed APK and publishes it as a
@@ -32,10 +30,10 @@ and following along in English.
    *Create API Key* → paste it into the app → **Test key**.
 3. Back on the main screen, tap **Start translating** and allow microphone + notifications.
 
-Tips for the mosque/lecture hall:
+Tips for a lecture hall or any room with a speaker:
 - Point the bottom of the phone (where the mic is) toward the nearest loudspeaker and keep it uncovered.
-- In *Settings*, pick what you're listening to (khutbah, Islamic talk, lecture…) and optionally add
-  names or words to expect.
+- In *Settings*, pick what you're listening to (general or lecture) and optionally add names or words
+  to expect.
 - At your first talk, run *Settings → Find the best microphone* while the speaker is talking.
 - The status line shows *Sound: clear / OK / weak*. If it's weak, move closer to a loudspeaker or use
   a clip-on USB-C microphone.

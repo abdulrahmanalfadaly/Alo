@@ -79,6 +79,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -170,7 +171,7 @@ fun MainScreen(onOpenSettings: () -> Unit) {
         },
         bottomBar = { ControlPanel(state, onStartStop) },
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize().starPattern()) {
+        Column(Modifier.padding(padding).fillMaxSize()) {
             LanguageBar(enabled = !state.running)
             UpdateBanner(update)
             state.error?.let { MessageCard(it, onDismiss = engine::dismissError) }
@@ -374,7 +375,7 @@ private fun ListeningFooter() {
         text,
         modifier = Modifier.alpha(if (meter.capturingMs > 0) pulse else 0.6f),
         style = MaterialTheme.typography.bodyMedium,
-        color = if (meter.capturingMs > 0) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (meter.capturingMs > 0) Live else MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
@@ -410,14 +411,14 @@ private fun ControlPanel(state: EngineState, onStartStop: () -> Unit) {
                     Text(
                         status,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (meter.speaking) Mint else colors.onSurfaceVariant,
+                        color = if (meter.speaking) Live else colors.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
                     // How far the speaker's voice stands out from the room, once the app has learned it.
                     meter.voiceDb?.let { voice ->
                         val snr = voice - meter.noiseDb
                         val (label, color) = when {
-                            snr >= 18f -> "Sound: clear" to Mint
+                            snr >= 18f -> "Sound: clear" to Live
                             snr >= 10f -> "Sound: OK" to colors.onSurfaceVariant
                             else -> "Sound: weak" to colors.tertiary
                         }
@@ -474,7 +475,7 @@ private fun LevelMeter(meter: Meter, modifier: Modifier) {
     val threshold = ((meter.thresholdDb + 70f) / 70f).coerceIn(0f, 1f)
     val animated by animateFloatAsState(level, animationSpec = tween(80), label = "level")
     val track = MaterialTheme.colorScheme.surfaceVariant
-    val fill = if (meter.speaking) Mint else MaterialTheme.colorScheme.outline
+    val fill = if (meter.speaking) Live else MaterialTheme.colorScheme.outline
     val marker = MaterialTheme.colorScheme.tertiary
     Canvas(modifier.clip(RoundedCornerShape(5.dp))) {
         drawRect(track)
@@ -572,7 +573,7 @@ private fun EmptyHint(modifier: Modifier) {
     Column(modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(112.dp))
         Spacer(Modifier.height(18.dp))
-        Text("الجمعة", fontSize = 34.sp, color = Gold, textAlign = TextAlign.Center)
+        Text("Alo", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif), color = Gold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(6.dp))
         Text("Ready when you are", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
         Spacer(Modifier.height(8.dp))
