@@ -315,6 +315,7 @@ private fun TalkCard(s: AppSettings, store: SettingsStore) {
         }
         FieldLabel("Speed")
         Segmented(Pace.entries.map { it to it.title }, s.pace) { v -> store.update { it.copy(pace = v) } }
+        Text(s.pace.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (pickSecond) {
         LanguagePickerDialog(

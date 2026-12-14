@@ -59,6 +59,8 @@ class Translator(
         val finish: Boolean,
         /** For Claude: every line interpreted so far, oldest first (it reads the whole talk). */
         val history: List<Turn> = emptyList(),
+        /** For Claude: the Speed setting (how pieces are handled, how hard it thinks). */
+        val mode: ClaudeInterpreter.Mode = ClaudeInterpreter.Mode.BALANCED,
     ) {
         val joined: String get() = listOf(carry, speech).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
         val two: Boolean get() = targets.size > 1
@@ -78,6 +80,8 @@ class Translator(
         val revised: String? = null,
         /** Claude's corrected translation of the previous line (second language), if it changed it. */
         val revised2: String? = null,
+        /** Claude held the whole piece back (in [carry]) to translate it with the rest of the thought. */
+        val waiting: Boolean = false,
     ) {
         val isEmpty: Boolean get() = text.isNullOrBlank() && text2.isNullOrBlank()
         val revisesPrevious: Boolean get() = !revised.isNullOrBlank() || !revised2.isNullOrBlank()
@@ -97,7 +101,7 @@ class Translator(
         val result = tryClaude(claudeChoice, req)
             ?: withModels(models) { model -> attempt(apiKey, model, req, FORMAT_SCHEMA) }
         // A suspiciously long "unfinished" tail would delay too much speech: translate everything instead.
-        if (!req.finish && result.carry.length > MAX_CARRY_CHARS) {
+        if (!req.finish && !result.waiting && result.carry.length > MAX_CARRY_CHARS) {
             return translate(apiKey, models, req.copy(finish = true), claudeChoice)
         }
         return result
@@ -119,6 +123,7 @@ class Translator(
                 carry = req.carry, speech = req.speech,
                 // A retry of an older line is translated on its own: the line before it isn't "previous".
                 revise = !req.finish,
+                mode = req.mode,
             )
             claudeProblem = null
             result

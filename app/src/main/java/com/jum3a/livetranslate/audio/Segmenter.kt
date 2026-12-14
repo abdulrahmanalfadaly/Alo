@@ -23,6 +23,9 @@ class SegmenterParams(
     val sensitivity: Float?,
     val minSegMs: Int,
     val maxSegMs: Int,
+    /** Pause that ends a piece once it reaches [minSegMs]; shrinks to [pauseEndMs] by [maxSegMs]. */
+    val pauseStartMs: Int = 600,
+    val pauseEndMs: Int = 210,
 )
 
 class FrameStats(
@@ -167,7 +170,7 @@ class Segmenter(
         if (durMs >= minMs) {
             val span = max(1, maxMs - minMs)
             val progress = ((durMs - minMs).toFloat() / span).coerceIn(0f, 1f)
-            val neededPause = lerp(600f, 210f, progress)
+            val neededPause = lerp(params.pauseStartMs.toFloat(), params.pauseEndMs.toFloat(), progress)
             when {
                 silenceMs >= neededPause -> emit(seg.size)
                 durMs >= maxMs -> emit(bestCutIndex())

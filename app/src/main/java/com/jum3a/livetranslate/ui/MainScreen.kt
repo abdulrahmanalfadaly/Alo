@@ -279,7 +279,11 @@ private fun EntryItem(e: Entry, settings: AppSettings) {
         }
         if (!e.hasTranslation && e.status != EntryStatus.FAILED) {
             Text(
-                if (e.source == null) "Recognising speech…" else "Translating…",
+                when {
+                    e.source == null -> "Recognising speech…"
+                    e.status == EntryStatus.WAITING -> "Listening for the rest…"
+                    else -> "Translating…"
+                },
                 fontSize = (16 * scale).sp,
                 fontStyle = FontStyle.Italic,
                 color = colors.onSurfaceVariant,
@@ -362,7 +366,7 @@ private fun ControlPanel(state: EngineState, onStartStop: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val pending = state.entries.count {
                         it.status == EntryStatus.QUEUED || it.status == EntryStatus.TRANSCRIBING ||
-                            it.status == EntryStatus.TRANSLATING
+                            it.status == EntryStatus.TRANSLATING || it.status == EntryStatus.WAITING
                     }
                     val status = buildString {
                         append(if (meter.capturingMs > 0) "Hearing speech · ${meter.capturingMs / 1000}s" else "Listening…")

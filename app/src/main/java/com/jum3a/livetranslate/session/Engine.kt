@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import com.jum3a.livetranslate.ai.AsrFilter
 import com.jum3a.livetranslate.ai.AsrResult
+import com.jum3a.livetranslate.ai.ClaudeInterpreter
 import com.jum3a.livetranslate.ai.GroqClient
 import com.jum3a.livetranslate.ai.GroqException
 import com.jum3a.livetranslate.ai.Translator
@@ -24,6 +25,7 @@ import com.jum3a.livetranslate.settings.AppSettings
 import com.jum3a.livetranslate.settings.Defaults
 import com.jum3a.livetranslate.settings.Languages
 import com.jum3a.livetranslate.settings.MicSource
+import com.jum3a.livetranslate.settings.Pace
 import com.jum3a.livetranslate.settings.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -52,7 +54,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
-enum class EntryStatus { QUEUED, TRANSCRIBING, TRANSLATING, DONE, FAILED }
+/** WAITING: Claude (Accurate) is holding the line until the rest of the thought arrives. */
+enum class EntryStatus { QUEUED, TRANSCRIBING, TRANSLATING, WAITING, DONE, FAILED }
 
 data class Entry(
     val id: Long,
@@ -144,6 +147,8 @@ class Engine(
     @Volatile private var carry = ""
     /** The entry whose text the carry came from; a late flush is appended to it. */
     @Volatile private var carryEntryId = 0L
+    /** The line Claude is holding until the rest of the thought arrives (Accurate); 0 if none. */
+    @Volatile private var waitingId = 0L
     /** Last entry translated in order; older ids (retries) are translated on their own. */
     @Volatile private var lastMtId = 0L
     /** Running summary of the talk: topic, points, names, terms. */
@@ -181,6 +186,7 @@ class Engine(
         lastSpeech = ""
         synchronized(detected) { detected.clear() }
         carry = ""
+        waitingId = 0
         summaryJob?.cancel()
         summary = ""
         doneSinceSummary = 0
@@ -227,6 +233,8 @@ class Engine(
                 sensitivity = if (s.autoSensitivity) null else s.sensitivity,
                 minSegMs = s.pace.minSegMs,
                 maxSegMs = s.pace.maxSegMs,
+                pauseStartMs = s.pace.pauseStartMs,
+                pauseEndMs = s.pace.pauseEndMs,
             ),
         ) { seg -> onSegment(seg, startWall) }
         val config = MicConfig(s.micSource, s.testedSource, s.inputDeviceId, s.phoneProcessing)
@@ -451,15 +459,29 @@ class Engine(
         }
     }
 
-    /** The next entry to translate, or null if a held-back sentence has waited too long for its end. */
+    /**
+     * The next entry to translate, or null when held-back speech should be translated on its own:
+     * the speaker has gone quiet (nothing being recorded or recognised) for a moment, or it has
+     * waited too long.
+     */
     private suspend fun nextForTranslation(): Long? {
         if (carry.isBlank()) return mtQueue.receive()
-        val deadline = System.currentTimeMillis() + CARRY_FLUSH_MS
-        while (System.currentTimeMillis() < deadline) {
+        val start = System.currentTimeMillis()
+        var quietSince = start
+        while (true) {
             mtQueue.tryReceive().getOrNull()?.let { return it }
+            val now = System.currentTimeMillis()
+            if (moreSpeechComing()) quietSince = now
+            if (now - quietSince >= CARRY_QUIET_MS || now - start >= CARRY_MAX_WAIT_MS) return null
             delay(200)
         }
-        return null
+    }
+
+    /** The speaker is in the middle of saying something, or a piece is still being recognised. */
+    private fun moreSpeechComing(): Boolean {
+        val st = _state.value
+        return (st.running && _meter.value.capturingMs > 0) ||
+            st.entries.any { it.status == EntryStatus.QUEUED || it.status == EntryStatus.TRANSCRIBING }
     }
 
     private suspend fun translateEntry(id: Long) {
@@ -468,6 +490,15 @@ class Engine(
         val s = settings.value
         val inOrder = id > lastMtId // retries of older lines are translated on their own
         val carryIn = if (inOrder) carry else ""
+        // A line Claude held back (Accurate) joins this one: their words are translated together now.
+        val held = if (inOrder && carryIn.isNotBlank()) find(waitingId)?.takeIf { it.status == EntryStatus.WAITING } else null
+        if (inOrder) waitingId = 0
+        if (held != null) {
+            removeEntry(held.id)
+            updateEntry(id) {
+                it.copy(time = held.time, durationMs = held.durationMs + it.durationMs, lang = it.lang ?: held.lang, source = "$carryIn $asr")
+            }
+        }
         // The line Claude may rewrite now that it hears what came next.
         val previous = if (inOrder) lastTranslated(before = id) else null
         updateEntry(id) { it.copy(status = EntryStatus.TRANSLATING, error = null) }
@@ -485,6 +516,7 @@ class Engine(
                     targets = s.targets.map { it.name },
                     finish = !inOrder,
                     history = if (s.claudeKey.isBlank()) emptyList() else recentTurns(before = id, count = Int.MAX_VALUE),
+                    mode = claudeMode(s),
                 ),
                 claudeChoice(s),
             )
@@ -492,7 +524,9 @@ class Engine(
             if (inOrder) {
                 lastMtId = id
                 carry = r.carry
-                if (r.carry.isNotBlank()) {
+                if (r.waiting) {
+                    waitingId = id
+                } else if (r.carry.isNotBlank()) {
                     // If the whole chunk was held back, a late flush belongs to the line before it.
                     carryEntryId = if (r.isEmpty) {
                         if (carryIn.isNotBlank() && find(carryEntryId) != null) carryEntryId else lastDoneId(before = id)
@@ -504,16 +538,21 @@ class Engine(
             lastSpeech = "${r.source} ${r.carry}".trim().ifBlank { lastSpeech }
             if (previous != null && r.revisesPrevious) {
                 updateEntry(previous.id) {
+                    val text = r.revised ?: it.text
+                    val text2 = r.revised2 ?: it.text2
                     it.copy(
-                        text = r.revised ?: it.text,
-                        text2 = r.revised2 ?: it.text2,
+                        text = text,
+                        text2 = text2,
                         // Everything went into the previous line: its original text grows too.
-                        source = if (r.isEmpty) join(it.source, r.source.ifBlank { asr }) else it.source,
-                        edits = it.edits + 1,
+                        source = if (r.isEmpty && !r.waiting) join(it.source, r.source.ifBlank { asr }) else it.source,
+                        // Words added to the end of a sentence just appear; a real correction is highlighted.
+                        edits = if (extends(it.text, text) && extends(it.text2, text2)) it.edits else it.edits + 1,
                     )
                 }
             }
-            if (r.isEmpty) {
+            if (r.waiting) {
+                updateEntry(id) { it.copy(status = EntryStatus.WAITING) }
+            } else if (r.isEmpty) {
                 removeEntry(id) // noise, merged into the previous line, or held back to finish the sentence next time
             } else {
                 updateEntry(id) {
@@ -542,7 +581,9 @@ class Engine(
         if (text.isBlank()) return
         carry = ""
         val s = settings.value
-        val line = find(carryEntryId)?.takeIf { it.status == EntryStatus.DONE }
+        val held = find(waitingId)?.takeIf { it.status == EntryStatus.WAITING }
+        waitingId = 0
+        val line = if (held != null) null else find(carryEntryId)?.takeIf { it.status == EntryStatus.DONE }
         try {
             val r = translator.translate(
                 s.apiKey,
@@ -557,10 +598,24 @@ class Engine(
                     targets = s.targets.map { it.name },
                     finish = true,
                     history = if (s.claudeKey.isBlank()) emptyList() else recentTurns(before = Long.MAX_VALUE, count = Int.MAX_VALUE),
+                    mode = claudeMode(s),
                 ),
                 claudeChoice(s),
             )
             postAiNotice()
+            if (held != null) {
+                // The speaker stopped before finishing the thought: translate what was said.
+                if (r.isEmpty) {
+                    removeEntry(held.id)
+                } else {
+                    updateEntry(held.id) {
+                        it.copy(source = r.source.ifBlank { text }, text = r.text, text2 = r.text2, status = EntryStatus.DONE)
+                    }
+                    find(held.id)?.let { saveToTranscript(it) }
+                    maybeUpdateSummary(s)
+                }
+                return
+            }
             if (r.isEmpty) return
             if (line != null) {
                 updateEntry(line.id) {
@@ -576,9 +631,15 @@ class Engine(
             saveToTranscript(Entry(0, System.currentTimeMillis(), 0, source = r.source, text = r.text, text2 = r.text2, lang = line?.lang))
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // Keep the words visible even if the translation failed.
-            if (line != null) updateEntry(line.id) { it.copy(source = join(it.source, text)) }
+            if (held != null) {
+                updateEntry(held.id) {
+                    it.copy(asr = text, source = text, status = EntryStatus.FAILED, error = "Translation failed: ${friendly(e)}")
+                }
+            } else if (line != null) {
+                updateEntry(line.id) { it.copy(source = join(it.source, text)) }
+            }
         }
     }
 
@@ -591,6 +652,21 @@ class Engine(
         summaryJob = scope.launch {
             translator.summarize(s.apiKey, Defaults.SUMMARY_MODELS, s.topic, current, recent)?.let { summary = it }
         }
+    }
+
+    private fun claudeMode(s: AppSettings): ClaudeInterpreter.Mode = when (s.pace) {
+        Pace.FAST -> ClaudeInterpreter.Mode.FAST
+        Pace.BALANCED -> ClaudeInterpreter.Mode.BALANCED
+        Pace.ACCURATE -> ClaudeInterpreter.Mode.ACCURATE
+    }
+
+    /** True if [new] only adds words to the end of [old] (the sentence went on) rather than changing it. */
+    private fun extends(old: String?, new: String?): Boolean {
+        if (old == new) return true
+        if (old.isNullOrBlank()) return true
+        if (new == null) return false
+        val stem = old.trim().trimEnd('.', '…', ',', ';', ':', '!', '?', '-', '—', '،', '؟', '۔', ' ')
+        return new.trim().startsWith(stem)
     }
 
     private fun claudeChoice(s: AppSettings): Translator.ClaudeChoice? =
@@ -723,8 +799,10 @@ class Engine(
 
     companion object {
         private const val MAX_BACKLOG = 40
-        /** A held-back unfinished sentence is translated on its own if no continuation comes in this time. */
-        private const val CARRY_FLUSH_MS = 12_000L
+        /** Held-back speech is translated on its own once the speaker has been quiet this long… */
+        private const val CARRY_QUIET_MS = 3_000L
+        /** …or once it has waited this long in any case. */
+        private const val CARRY_MAX_WAIT_MS = 45_000L
         /** Refresh the running summary of the talk after this many translated lines. */
         private const val SUMMARY_EVERY = 4
         /** With "Detect language", Whisper re-checks the language every this many chunks. */

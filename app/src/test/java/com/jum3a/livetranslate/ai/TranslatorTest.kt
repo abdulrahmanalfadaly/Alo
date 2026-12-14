@@ -191,10 +191,12 @@ class TranslatorTest {
         val systems = mutableListOf<String>()
         val cached = mutableListOf<String>()
         val fresh = mutableListOf<String>()
+        val efforts = mutableListOf<String>()
         var calls = 0
         override suspend fun complete(apiKey: String, model: String, system: String, cached: List<String>, fresh: String, effort: String): ClaudeBackend.Reply {
             calls++
             systems += system
+            efforts += effort
             this.cached += cached.joinToString("")
             this.fresh += fresh
             return ClaudeBackend.Reply(queue.removeAt(0)())
@@ -263,6 +265,60 @@ class TranslatorTest {
         assertEquals("لا إيمان لمن لا أمانة له.", r.text2)
         assertTrue(claude.fresh.single().contains("<new2>Arabic translation</new2>"))
         assertTrue(!claude.fresh.single().contains("<previous>")) // a finishing retry doesn't rewrite other lines
+    }
+
+    private val history = listOf(Translator.Turn("Saya pergi ke", "I went to", null))
+
+    @Test
+    fun `Balanced keeps its instructions and low effort`() = runBlocking {
+        val claude = FakeClaude({ "<new>the market.</new>" })
+        Translator(FakeBackend(), claude, sleep = {}).translate("k", models, request().copy(history = history), choice)
+        assertEquals("low", claude.efforts.single())
+        assertTrue(claude.systems.single().contains("a few seconds at a time"))
+        assertTrue(claude.fresh.single().contains("Do this only when it really helps the listener."))
+        assertTrue(!claude.fresh.single().contains("right away"))
+        assertTrue(!claude.fresh.single().contains("<wait/>"))
+    }
+
+    @Test
+    fun `Fast translates part of a sentence at once and grows the previous line`() = runBlocking {
+        val claude = FakeClaude({ "<previous>I went to the market</previous><new></new>" })
+        val r = Translator(FakeBackend(), claude, sleep = {})
+            .translate("k", models, request().copy(history = history, mode = ClaudeInterpreter.Mode.FAST), choice)
+        assertEquals("low", claude.efforts.single())
+        assertTrue(claude.systems.single().contains("speed matters most"))
+        assertTrue(claude.fresh.single().contains("right away, even if it is only part of a sentence"))
+        assertTrue(claude.fresh.single().contains("whole sentence so far"))
+        assertEquals("I went to the market", r.revised)
+        assertTrue(r.isEmpty) // everything went into the previous line
+        assertTrue(!r.waiting)
+    }
+
+    @Test
+    fun `Accurate thinks harder and may wait for the rest of the thought`() = runBlocking {
+        val longPiece = "Rasulullah SAW bersabda ".repeat(20).trim() // longer than a normal held-back tail
+        val claude = FakeClaude({ "<wait/>" })
+        val r = Translator(FakeBackend(), claude, sleep = {}).translate(
+            "k", models, request().copy(speech = longPiece, history = history, mode = ClaudeInterpreter.Mode.ACCURATE), choice,
+        )
+        assertEquals("high", claude.efforts.single())
+        assertTrue(claude.fresh.single().contains("<wait/>"))
+        assertTrue(r.waiting)
+        assertTrue(r.isEmpty)
+        assertEquals(longPiece, r.carry)
+        assertEquals(1, claude.calls) // a long held piece is not forced through a second request
+    }
+
+    @Test
+    fun `Accurate waits only once`() = runBlocking {
+        val claude = FakeClaude({ "<wait/>" })
+        val r = Translator(FakeBackend(), claude, sleep = {}).translate(
+            "k", models, request(carry = "Sidang Jumaat").copy(history = history, mode = ClaudeInterpreter.Mode.ACCURATE), choice,
+        )
+        assertTrue(!claude.fresh.single().contains("<wait/>"))
+        assertTrue(!r.waiting)
+        assertNull(r.text) // the stray tag is not shown as a translation
+        assertEquals("", r.carry)
     }
 
     @Test

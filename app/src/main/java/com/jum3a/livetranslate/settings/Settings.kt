@@ -47,11 +47,32 @@ enum class TalkType(val title: String, val detail: String, val topic: String, va
     ),
 }
 
-/** Trade-off between how fast English appears and how much context the AI gets. */
-enum class Pace(val title: String, val detail: String, val minSegMs: Int, val maxSegMs: Int) {
-    FAST("Fast", "English appears sooner, in smaller pieces. Uses more of the free quota.", 6_000, 12_000),
-    BALANCED("Balanced", "Good translations with a short delay.", 9_000, 16_000),
-    ACCURATE("Accurate", "Longer pieces give the AI more context; English comes a few seconds later.", 13_000, 24_000),
+/**
+ * Trade-off between how fast the translation appears and how much context the AI gets.
+ * Pieces are cut at a pause once they are [minSegMs] long; the pause needed shrinks from
+ * [pauseStartMs] to [pauseEndMs] as the piece grows, and at [maxSegMs] it is cut anyway.
+ */
+enum class Pace(
+    val title: String,
+    val detail: String,
+    val minSegMs: Int,
+    val maxSegMs: Int,
+    val pauseStartMs: Int,
+    val pauseEndMs: Int,
+) {
+    FAST(
+        "Fast",
+        "The translation appears almost as soon as words are spoken, then fixes itself as each sentence goes on " +
+            "(fixing needs a Claude key). Uses more of the free quota.",
+        2_000, 5_000, 450, 200,
+    ),
+    BALANCED("Balanced", "Good translations with a short delay.", 9_000, 16_000, 600, 210),
+    ACCURATE(
+        "Accurate",
+        "Waits until the speaker finishes a thought or stops talking, then takes its time for the best translation. " +
+            "Arrives later than the others.",
+        12_000, 28_000, 800, 350,
+    ),
 }
 
 /** Claude models offered as the translator when the user adds a Claude key. */
