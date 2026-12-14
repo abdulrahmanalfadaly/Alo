@@ -192,8 +192,6 @@ class TranslatorTest {
         val cached = mutableListOf<String>()
         val fresh = mutableListOf<String>()
         var calls = 0
-        override suspend fun interpret(apiKey: String, model: String, system: String, user: String, schema: JSONObject): String =
-            throw AssertionError("the old JSON path should not be used")
         override suspend fun complete(apiKey: String, model: String, system: String, cached: List<String>, fresh: String, effort: String): ClaudeBackend.Reply {
             calls++
             systems += system

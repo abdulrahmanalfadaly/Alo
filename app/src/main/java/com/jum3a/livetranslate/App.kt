@@ -46,7 +46,7 @@ object Graph {
     }
     val settings: SettingsStore by lazy { SettingsStore(app) }
     val groq: GroqClient by lazy { GroqClient(http) }
-    val claude: com.jum3a.livetranslate.ai.ClaudeClient by lazy { com.jum3a.livetranslate.ai.ClaudeClient() }
+    val claude: com.jum3a.livetranslate.ai.ClaudeClient by lazy { com.jum3a.livetranslate.ai.ClaudeClient(http) }
     val engine: Engine by lazy { Engine(app, settings, groq, claude) }
     val updates: UpdateManager by lazy { UpdateManager(app, http) }
 }
