@@ -8,6 +8,8 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -16,21 +18,27 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,12 +46,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,20 +77,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -96,21 +109,34 @@ import com.jum3a.livetranslate.session.EntryStatus
 import com.jum3a.livetranslate.session.Meter
 import com.jum3a.livetranslate.session.TranslateService
 import com.jum3a.livetranslate.settings.AppSettings
+import com.jum3a.livetranslate.update.Release
 import com.jum3a.livetranslate.update.UpdateState
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Everything the home screen can ask the app to do. */
+class HomeActions(
+    val onStartStop: () -> Unit = {},
+    val onOpenSettings: () -> Unit = {},
+    val onShare: () -> Unit = {},
+    val onClear: () -> Unit = {},
+    val onRetry: (Long) -> Unit = {},
+    val onDismissError: () -> Unit = {},
+    val onUpdate: (Release) -> Unit = {},
+    val onInstall: () -> Unit = {},
+    val onDismissUpdate: () -> Unit = {},
+)
+
 @Composable
 fun MainScreen(onOpenSettings: () -> Unit) {
     val context = LocalContext.current
     val engine = Graph.engine
     val state by engine.state.collectAsStateWithLifecycle()
+    val meter by engine.meter.collectAsStateWithLifecycle()
     val settings by Graph.settings.state.collectAsStateWithLifecycle()
     val update by Graph.updates.state.collectAsStateWithLifecycle()
-    var confirmClear by remember { mutableStateOf(false) }
 
     val view = LocalView.current
     DisposableEffect(state.running, settings.keepScreenOn) {
@@ -124,7 +150,7 @@ fun MainScreen(onOpenSettings: () -> Unit) {
         if (hasPermission(context, Manifest.permission.RECORD_AUDIO)) {
             TranslateService.start(context)
         } else {
-            Toast.makeText(context, "Microphone permission is needed to translate.", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "Microphone permission needed", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -142,59 +168,99 @@ fun MainScreen(onOpenSettings: () -> Unit) {
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(30.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text("Alo")
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { shareText(context, engine.exportText()) },
-                        enabled = state.entries.isNotEmpty(),
-                    ) { Icon(painterResource(R.drawable.ic_share), contentDescription = "Share transcript") }
-                    IconButton(
-                        onClick = { confirmClear = true },
-                        enabled = state.entries.isNotEmpty(),
-                    ) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Clear transcript") }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-            )
-        },
-        bottomBar = { ControlPanel(state, onStartStop) },
-    ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            LanguageBar(enabled = !state.running)
-            UpdateBanner(update)
-            state.error?.let { MessageCard(it, onDismiss = engine::dismissError) }
-            if (settings.apiKey.isBlank()) KeyMissingCard(onOpenSettings)
-            TranscriptList(state, settings, Modifier.weight(1f))
+    HomeContent(
+        state = state,
+        meter = meter,
+        settings = settings,
+        update = update,
+        actions = HomeActions(
+            onStartStop = onStartStop,
+            onOpenSettings = onOpenSettings,
+            onShare = { shareText(context, engine.exportText()) },
+            onClear = engine::clear,
+            onRetry = engine::retry,
+            onDismissError = engine::dismissError,
+            onUpdate = { Graph.updates.download(it) },
+            onInstall = { Graph.updates.install(context) },
+            onDismissUpdate = Graph.updates::dismiss,
+        ),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeContent(state: EngineState, meter: Meter, settings: AppSettings, update: UpdateState, actions: HomeActions) {
+    var confirmClear by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+
+    Box(Modifier.fillMaxSize().appBackground()) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            topBar = {
+                TopAppBar(
+                    title = { Wordmark() },
+                    actions = {
+                        IconButton(onClick = actions.onOpenSettings) {
+                            Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
+                        }
+                        if (state.entries.isNotEmpty()) {
+                            Box {
+                                IconButton(onClick = { menu = true }) {
+                                    Icon(painterResource(R.drawable.ic_more), contentDescription = "More")
+                                }
+                                DropdownMenu(
+                                    expanded = menu,
+                                    onDismissRequest = { menu = false },
+                                    shape = RoundedCornerShape(16.dp),
+                                    containerColor = SheetColor,
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Share") },
+                                        leadingIcon = { Icon(painterResource(R.drawable.ic_share), contentDescription = null) },
+                                        onClick = { menu = false; actions.onShare() },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Clear") },
+                                        leadingIcon = { Icon(painterResource(R.drawable.ic_delete), contentDescription = null) },
+                                        onClick = { menu = false; confirmClear = true },
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent,
+                    ),
+                )
+            },
+            bottomBar = { Dock(state, meter, actions) },
+        ) { padding ->
+            Column(Modifier.padding(padding).fillMaxSize()) {
+                Banners(state, settings, update, actions)
+                Transcript(state, settings, actions.onRetry, Modifier.weight(1f))
+            }
         }
     }
 
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Clear the transcript?") },
-            text = { Text("This removes it from the screen. A copy of each finished line is still saved on the phone.") },
+            containerColor = SheetColor,
+            title = { Text("Clear transcript?") },
             confirmButton = {
-                TextButton(onClick = { engine.clear(); confirmClear = false }) { Text("Clear") }
+                TextButton(onClick = { actions.onClear(); confirmClear = false }) { Text("Clear") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
         )
     }
 }
 
+// ---------------------------------------------------------------------------- transcript
+
 @Composable
-private fun TranscriptList(state: EngineState, settings: AppSettings, modifier: Modifier) {
+private fun Transcript(state: EngineState, settings: AppSettings, onRetry: (Long) -> Unit, modifier: Modifier) {
     val entries = state.entries
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -206,43 +272,65 @@ private fun TranscriptList(state: EngineState, settings: AppSettings, modifier: 
         }
     }
     // Follow the newest line, unless the user has scrolled up to re-read something.
-    val lastText = entries.lastOrNull()?.let { "${it.text}${it.text2}" }
+    val lastText = entries.lastOrNull()?.let { "${it.text}${it.text2}${it.source}" }
     LaunchedEffect(entries.size, lastText) {
-        if (entries.isNotEmpty() && atBottom) listState.animateScrollToItem(entries.size)
+        if (entries.isNotEmpty() && atBottom) listState.animateScrollToItem(entries.size - 1, Int.MAX_VALUE / 2)
     }
 
     Box(modifier.fillMaxWidth()) {
-        if (entries.isEmpty() && !state.running) EmptyHint(Modifier.align(Alignment.Center))
+        if (entries.isEmpty()) EmptyState(state.running, Modifier.align(Alignment.Center))
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(26.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            items(entries, key = { it.id }) { EntryItem(it, settings) }
-            item(key = "footer") {
-                if (state.running) ListeningFooter() else Spacer(Modifier.height(1.dp))
-            }
+            items(entries, key = { it.id }) { EntryItem(it, settings, onRetry) }
         }
-        if (!atBottom && entries.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = !atBottom && entries.isNotEmpty(),
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+        ) {
             SmallFloatingActionButton(
-                onClick = { scope.launch { listState.animateScrollToItem(entries.size) } },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-            ) { Icon(painterResource(R.drawable.ic_arrow_down), contentDescription = "Jump to latest") }
+                onClick = { scope.launch { listState.animateScrollToItem(entries.size - 1, Int.MAX_VALUE / 2) } },
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) { Icon(painterResource(R.drawable.ic_arrow_down), contentDescription = "Latest") }
         }
     }
 }
 
 @Composable
-private fun EntryItem(e: Entry, settings: AppSettings) {
+private fun EmptyState(running: Boolean, modifier: Modifier) {
+    // Just the mark; it breathes gently while the app is listening.
+    val breathe by rememberInfiniteTransition(label = "breathe").animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(1400), RepeatMode.Reverse),
+        label = "breatheAlpha",
+    )
+    Image(
+        painterResource(R.drawable.ic_logo),
+        contentDescription = null,
+        modifier = modifier
+            .padding(bottom = 24.dp)
+            .width(190.dp)
+            .alpha(if (running) breathe else 0.9f),
+    )
+}
+
+@Composable
+private fun EntryItem(e: Entry, settings: AppSettings, onRetry: (Long) -> Unit) {
     val scale = settings.fontScale
     val colors = MaterialTheme.colorScheme
-    val time = remember(e.time) { SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(e.time)) }
+    val time = remember(e.time) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(e.time)) }
     val targets = settings.targets
 
-    // When Claude corrects this line, the "updated" mark glows for a moment (the changed sentence
-    // itself is highlighted and retyped by TranslationText).
+    // A correction makes the "edited" mark glow for a moment (the changed sentence itself is
+    // highlighted and retyped by TranslationText).
     val glow = remember { Animatable(0f) }
     var shownEdits by remember { mutableStateOf(e.edits) }
     LaunchedEffect(e.edits) {
@@ -253,50 +341,52 @@ private fun EntryItem(e: Entry, settings: AppSettings) {
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                listOfNotNull(time, e.lang).joinToString(" · "),
+                listOfNotNull(time, e.lang).joinToString("  ·  "),
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                color = colors.onSurfaceVariant.copy(alpha = 0.65f),
             )
             if (e.edits > 0) {
                 Text(
-                    "  ✎ updated",
+                    "  ·  edited",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Gold.copy(alpha = 0.5f + 0.5f * glow.value),
+                    color = lerpColor(colors.onSurfaceVariant.copy(alpha = 0.65f), Gold, glow.value),
                 )
             }
         }
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(6.dp))
         e.text?.let { TranslationText(it, targets.first().rtl, scale) }
         e.text2?.let {
-            if (e.text != null) Spacer(Modifier.height(6.dp))
+            if (e.text != null) Spacer(Modifier.height(8.dp))
             TranslationText(it, targets.getOrNull(1)?.rtl ?: false, scale)
         }
         if (!e.hasTranslation && e.status != EntryStatus.FAILED) {
+            val pulse by rememberInfiniteTransition(label = "wait").animateFloat(
+                initialValue = 0.35f,
+                targetValue = 0.8f,
+                animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+                label = "waitAlpha",
+            )
             Text(
                 when {
-                    e.source == null -> "Recognising speech…"
+                    e.source == null -> "Recognising…"
                     e.status == EntryStatus.WAITING -> "Listening for the rest…"
                     else -> "Translating…"
                 },
-                fontSize = (16 * scale).sp,
-                fontStyle = FontStyle.Italic,
+                fontSize = (17 * scale).sp,
                 color = colors.onSurfaceVariant,
+                modifier = Modifier.alpha(pulse),
             )
         }
         if (settings.showMalay && e.source != null) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 e.source,
                 fontSize = (14 * scale).sp,
-                lineHeight = (20 * scale).sp,
-                color = colors.onSurfaceVariant,
+                lineHeight = (21 * scale).sp,
+                color = colors.onSurfaceVariant.copy(alpha = 0.85f),
             )
         }
         if (e.status == EntryStatus.FAILED) {
@@ -307,11 +397,13 @@ private fun EntryItem(e: Entry, settings: AppSettings) {
                     color = colors.error,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { Graph.engine.retry(e.id) }) { Text("Retry") }
+                TextButton(onClick = { onRetry(e.id) }) { Text("Retry") }
             }
         }
     }
 }
+
+private fun lerpColor(a: Color, b: Color, t: Float) = androidx.compose.ui.graphics.lerp(a, b, t.coerceIn(0f, 1f))
 
 @Composable
 private fun TranslationText(text: String, rtl: Boolean, scale: Float) {
@@ -339,20 +431,20 @@ private fun TranslationText(text: String, rtl: Boolean, scale: Float) {
         for (m in NOTE.findAll(text)) addStyle(SpanStyle(color = dim, fontStyle = FontStyle.Italic), m.range.first, m.range.last + 1)
         val c = change ?: return@buildAnnotatedString
         if (c.whole) {
-            addStyle(SpanStyle(background = Gold.copy(alpha = 0.28f * glow.value)), 0, text.length)
+            addStyle(SpanStyle(background = Gold.copy(alpha = 0.22f * glow.value)), 0, text.length)
             return@buildAnnotatedString
         }
         val shownUntil = (c.typeStart + typed.value.toInt()).coerceAtMost(c.typeEnd)
         if (c.correction && shownUntil > c.highlightStart) {
-            addStyle(SpanStyle(background = Gold.copy(alpha = 0.28f * glow.value)), c.highlightStart, shownUntil)
+            addStyle(SpanStyle(background = Gold.copy(alpha = 0.22f * glow.value)), c.highlightStart, shownUntil)
         }
         if (shownUntil < c.typeEnd) addStyle(SpanStyle(color = Color.Transparent), shownUntil, c.typeEnd)
     }
     Text(
         styled,
-        fontSize = ((if (rtl) 21 else 19) * scale).sp,
-        lineHeight = ((if (rtl) 34 else 27) * scale).sp,
-        fontWeight = FontWeight.Medium,
+        fontSize = ((if (rtl) 22 else 20) * scale).sp,
+        lineHeight = ((if (rtl) 35 else 30) * scale).sp,
+        fontWeight = FontWeight.Normal,
         color = MaterialTheme.colorScheme.onBackground,
         style = LocalTextStyle.current.copy(textDirection = if (rtl) TextDirection.Rtl else TextDirection.Content),
         modifier = Modifier.fillMaxWidth().alpha(fade.value),
@@ -361,228 +453,252 @@ private fun TranslationText(text: String, rtl: Boolean, scale: Float) {
 
 private val NOTE = Regex("\\[[^\\]\n]*]")
 
-@Composable
-private fun ListeningFooter() {
-    val meter by Graph.engine.meter.collectAsStateWithLifecycle()
-    val pulse by rememberInfiniteTransition(label = "pulse").animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-        label = "pulseAlpha",
-    )
-    val text = if (meter.capturingMs > 0) "● Hearing speech…" else "● Listening…"
-    Text(
-        text,
-        modifier = Modifier.alpha(if (meter.capturingMs > 0) pulse else 0.6f),
-        style = MaterialTheme.typography.bodyMedium,
-        color = if (meter.capturingMs > 0) Live else MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
+// ---------------------------------------------------------------------------- dock
 
 @Composable
-private fun ControlPanel(state: EngineState, onStartStop: () -> Unit) {
+private fun Dock(state: EngineState, meter: Meter, actions: HomeActions) {
     val colors = MaterialTheme.colorScheme
-    Surface(color = colors.surfaceContainer) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(Brush.horizontalGradient(listOf(Color.Transparent, Gold.copy(alpha = 0.5f), Color.Transparent))),
-        )
+    Surface(
+        color = SheetColor,
+        contentColor = colors.onSurface,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.7f)),
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (state.running) {
-                val meter by Graph.engine.meter.collectAsStateWithLifecycle()
-                LevelMeter(meter, Modifier.fillMaxWidth().height(10.dp))
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val pending = state.entries.count {
-                        it.status == EntryStatus.QUEUED || it.status == EntryStatus.TRANSCRIBING ||
-                            it.status == EntryStatus.TRANSLATING || it.status == EntryStatus.WAITING
-                    }
-                    val status = buildString {
-                        append(if (meter.capturingMs > 0) "Hearing speech · ${meter.capturingMs / 1000}s" else "Listening…")
-                        if (pending > 0) append(" · $pending processing")
-                    }
-                    Text(
-                        status,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (meter.speaking) Live else colors.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    // How far the speaker's voice stands out from the room, once the app has learned it.
-                    meter.voiceDb?.let { voice ->
-                        val snr = voice - meter.noiseDb
-                        val (label, color) = when {
-                            snr >= 18f -> "Sound: clear" to Live
-                            snr >= 10f -> "Sound: OK" to colors.onSurfaceVariant
-                            else -> "Sound: weak" to colors.tertiary
-                        }
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
-                    }
-                }
-                val info = buildList {
-                    if (state.micInfo.isNotBlank()) add(state.micInfo)
-                    state.lastBoostDb?.let { add("boost ${String.format(Locale.US, "%+.0f", it)} dB") }
-                }.joinToString(" · ")
-                if (info.isNotBlank()) {
-                    Text(
-                        info,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant.copy(alpha = 0.7f),
-                    )
-                }
-                state.micHint?.let {
-                    Spacer(Modifier.height(6.dp))
-                    Text(it, style = MaterialTheme.typography.labelMedium, color = colors.tertiary)
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-            state.aiNotice?.let {
-                Text(it, style = MaterialTheme.typography.labelMedium, color = colors.tertiary)
-                Spacer(Modifier.height(8.dp))
-            }
-            state.notice?.let {
-                Text(it, style = MaterialTheme.typography.labelMedium, color = colors.tertiary)
-                Spacer(Modifier.height(8.dp))
-            }
-            Button(
-                onClick = onStartStop,
-                modifier = Modifier.fillMaxWidth().height(60.dp),
-                shape = RoundedCornerShape(30.dp),
-                colors = if (state.running) {
-                    ButtonDefaults.buttonColors(containerColor = colors.errorContainer, contentColor = colors.onErrorContainer)
-                } else {
-                    ButtonDefaults.buttonColors()
-                },
-            ) {
-                Icon(painterResource(if (state.running) R.drawable.ic_stop else R.drawable.ic_mic), contentDescription = null)
-                Spacer(Modifier.width(10.dp))
-                Text(if (state.running) "Stop" else "Start translating", style = MaterialTheme.typography.titleMedium)
-            }
-        }
-    }
-}
-
-/** Live input level (-70…0 dBFS). The yellow tick is the current speech-detection threshold. */
-@Composable
-private fun LevelMeter(meter: Meter, modifier: Modifier) {
-    val level = ((meter.db + 70f) / 70f).coerceIn(0f, 1f)
-    val threshold = ((meter.thresholdDb + 70f) / 70f).coerceIn(0f, 1f)
-    val animated by animateFloatAsState(level, animationSpec = tween(80), label = "level")
-    val track = MaterialTheme.colorScheme.surfaceVariant
-    val fill = if (meter.speaking) Live else MaterialTheme.colorScheme.outline
-    val marker = MaterialTheme.colorScheme.tertiary
-    Canvas(modifier.clip(RoundedCornerShape(5.dp))) {
-        drawRect(track)
-        drawRect(fill, size = Size(size.width * animated, size.height))
-        val x = size.width * threshold
-        drawLine(marker, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2.dp.toPx())
-    }
-}
-
-@Composable
-private fun UpdateBanner(update: UpdateState) {
-    val context = LocalContext.current
-    val mgr = Graph.updates
-    when (update) {
-        is UpdateState.Available -> BannerCard {
-            Text("Update available — version ${update.release.version}", fontWeight = FontWeight.SemiBold)
-            if (update.release.notes.isNotBlank()) {
+            listOfNotNull(state.micHint, state.aiNotice, state.notice).distinct().forEach {
                 Text(
-                    update.release.notes.lines().first().take(160),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                    it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.tertiary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 10.dp),
                 )
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = mgr::dismiss) { Text("Later") }
-                Button(onClick = { mgr.download(update.release) }) { Text("Update") }
+            AnimatedContent(
+                targetState = state.running,
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                label = "dockTop",
+            ) { running ->
+                if (running) LiveStatus(state, meter) else LanguageSelector(enabled = true)
             }
-        }
-        is UpdateState.Downloading -> BannerCard {
-            Text("Downloading version ${update.release.version}… ${(update.progress * 100).toInt()}%")
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(progress = { update.progress }, modifier = Modifier.fillMaxWidth())
-        }
-        is UpdateState.Ready -> BannerCard {
-            Text("Version ${update.release.version} is ready to install", fontWeight = FontWeight.SemiBold)
-            if (!context.packageManager.canRequestPackageInstalls()) {
-                Text(
-                    "First time only: Android will ask you to allow installs from Alo. " +
-                        "Turn it on, come back, and tap Install again.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = mgr::dismiss) { Text("Later") }
-                Button(onClick = { mgr.install(context) }) { Text("Install") }
-            }
-        }
-        is UpdateState.Failed -> MessageCard(update.message, onDismiss = mgr::dismiss)
-        else -> Unit
-    }
-}
-
-@Composable
-private fun KeyMissingCard(onOpenSettings: () -> Unit) {
-    BannerCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Add your free Groq key", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Button(onClick = onOpenSettings) { Text("Settings") }
+            Spacer(Modifier.height(16.dp))
+            MicButton(state.running, meter, actions.onStartStop)
         }
     }
 }
 
 @Composable
-private fun BannerCard(content: @Composable ColumnScope.() -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, Gold.copy(alpha = 0.35f)),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        ),
-    ) { Column(Modifier.padding(14.dp), content = content) }
-}
-
-@Composable
-private fun MessageCard(text: String, onDismiss: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-        ),
+private fun LiveStatus(state: EngineState, meter: Meter) {
+    val colors = MaterialTheme.colorScheme
+    val hearing = meter.capturingMs > 0
+    val pending = state.entries.count {
+        it.status == EntryStatus.QUEUED || it.status == EntryStatus.TRANSCRIBING ||
+            it.status == EntryStatus.TRANSLATING || it.status == EntryStatus.WAITING
+    }
+    Column(
+        Modifier.fillMaxWidth().height(56.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            TextButton(onClick = onDismiss) { Text("OK") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LiveDot(hearing)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                if (hearing) "Hearing speech · ${meter.capturingMs / 1000}s" else "Listening",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onSurface,
+            )
+            if (pending > 0) {
+                Text("  ·  $pending in progress", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // How far the speaker's voice stands out from the room, once the app has learned it.
+            meter.voiceDb?.let { voice ->
+                val snr = voice - meter.noiseDb
+                val (label, color) = when {
+                    snr >= 18f -> "Clear sound" to colors.onSurfaceVariant
+                    snr >= 10f -> "Fair sound" to colors.onSurfaceVariant
+                    else -> "Weak sound" to colors.tertiary
+                }
+                Text(label, style = MaterialTheme.typography.labelSmall, color = color)
+                if (state.micInfo.isNotBlank()) Text("  ·  ", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            }
+            val info = buildList {
+                if (state.micInfo.isNotBlank()) add(state.micInfo)
+                state.lastBoostDb?.let { add(String.format(Locale.US, "%+.0f dB", it)) }
+            }.joinToString("  ·  ")
+            Text(
+                info,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
 @Composable
-private fun EmptyHint(modifier: Modifier) {
-    Column(modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(112.dp))
-        Spacer(Modifier.height(18.dp))
-        Text("Alo", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif), color = Gold, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(6.dp))
-        Text("Ready when you are", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Choose the languages above, or leave them on automatic, and point the microphone at the speaker.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
+private fun LiveDot(active: Boolean) {
+    val pulse by rememberInfiniteTransition(label = "dot").animateFloat(
+        initialValue = 0.4f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "dotAlpha",
+    )
+    Box(
+        Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .alpha(if (active) pulse else 1f)
+            .background(if (active) GoldBright else MaterialTheme.colorScheme.outline),
+    )
+}
+
+/** The one big control: gold to start; while live, a dark disc with a gold halo that follows the voice. */
+@Composable
+private fun MicButton(running: Boolean, meter: Meter, onClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    val level = if (running) ((meter.db + 62f) / 50f).coerceIn(0f, 1f) else 0f
+    val halo by animateFloatAsState(level, animationSpec = tween(90), label = "halo")
+    val ripple by rememberInfiniteTransition(label = "ripple").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing)),
+        label = "rippleProgress",
+    )
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+        if (running) {
+            Canvas(Modifier.size(84.dp)) {
+                val base = 36.dp.toPx()
+                val glow = base + 4.dp.toPx() + halo * 8.dp.toPx()
+                drawCircle(
+                    Brush.radialGradient(
+                        0.75f to Gold.copy(alpha = 0.10f + 0.22f * halo),
+                        1f to Color.Transparent,
+                        center = center,
+                        radius = glow,
+                    ),
+                    radius = glow,
+                )
+                drawCircle(
+                    Gold.copy(alpha = 0.45f * (1f - ripple)),
+                    radius = base + ripple * 22.dp.toPx(),
+                    style = Stroke(1.5.dp.toPx()),
+                )
+            }
+        }
+        Box(
+            Modifier
+                .size(72.dp)
+                .clip(CircleShape)
+                .background(if (running) SolidColor(colors.surfaceContainerHighest) else GoldDisc)
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onClick()
+                }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = if (running) "Stop" else "Start"
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painterResource(if (running) R.drawable.ic_stop else R.drawable.ic_mic),
+                contentDescription = null,
+                tint = if (running) colors.onSurface else Color(0xFF241A02),
+                modifier = Modifier.size(30.dp),
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------- banners
+
+@Composable
+private fun Banners(state: EngineState, settings: AppSettings, update: UpdateState, actions: HomeActions) {
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        when (update) {
+            is UpdateState.Available -> Banner("Version ${update.release.version} available") {
+                TextButton(onClick = actions.onDismissUpdate) { Text("Later", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                TextButton(onClick = { actions.onUpdate(update.release) }) { Text("Update", fontWeight = FontWeight.SemiBold) }
+            }
+            is UpdateState.Downloading -> Banner(
+                "Downloading ${update.release.version}  ·  ${(update.progress * 100).toInt()}%",
+                progress = update.progress,
+            )
+            is UpdateState.Ready -> Banner("Version ${update.release.version} ready") {
+                TextButton(onClick = actions.onDismissUpdate) { Text("Later", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                TextButton(onClick = actions.onInstall) { Text("Install", fontWeight = FontWeight.SemiBold) }
+            }
+            is UpdateState.Failed -> Banner(update.message, error = true) { CloseButton(actions.onDismissUpdate) }
+            else -> Unit
+        }
+        state.error?.let { Banner(it, error = true) { CloseButton(actions.onDismissError) } }
+        if (settings.apiKey.isBlank()) {
+            Banner("Add a Groq key") {
+                TextButton(onClick = actions.onOpenSettings) { Text("Add", fontWeight = FontWeight.SemiBold) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Banner(
+    text: String,
+    error: Boolean = false,
+    progress: Float? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = if (error) colors.errorContainer else colors.surfaceContainerHigh,
+        contentColor = if (error) colors.onErrorContainer else colors.onSurface,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    ) {
+        Column {
+            Row(
+                Modifier.heightIn(min = 52.dp).padding(start = 18.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                )
+                actions()
+            }
+            progress?.let {
+                LinearProgressIndicator(
+                    progress = { it },
+                    color = Gold,
+                    trackColor = colors.surfaceVariant,
+                    drawStopIndicator = {},
+                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 14.dp).clip(CircleShape),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloseButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(painterResource(R.drawable.ic_close), contentDescription = "Dismiss", modifier = Modifier.size(20.dp))
     }
 }
 

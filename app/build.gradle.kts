@@ -67,6 +67,9 @@ android {
         compose = true
         buildConfig = true
     }
+
+    // Screenshot tests render the real screens on the PC (Robolectric); they only run with SCREENSHOTS set.
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 dependencies {
@@ -87,6 +90,12 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
     // Real org.json for unit tests (Android's copy is only a stub off-device).
     testImplementation("org.json:json:20240303")
 }
@@ -94,4 +103,8 @@ dependencies {
 // The live translation test (only runs when GROQ_API_KEY is set) prints its translations.
 tasks.withType<Test>().configureEach {
     if (!System.getenv("GROQ_API_KEY").isNullOrBlank()) testLogging.showStandardStreams = true
+    System.getenv("SCREENSHOTS")?.let {
+        environment("SCREENSHOTS", it)
+        systemProperty("roborazzi.test.record", "true")
+    }
 }
