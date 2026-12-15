@@ -579,7 +579,7 @@ private fun Footer() {
         Image(
             painterResource(R.drawable.ic_logo),
             contentDescription = null,
-            modifier = Modifier.height(22.dp).alpha(0.8f),
+            modifier = Modifier.height(36.dp).alpha(0.8f),
         )
         Spacer(Modifier.height(10.dp))
         Text(

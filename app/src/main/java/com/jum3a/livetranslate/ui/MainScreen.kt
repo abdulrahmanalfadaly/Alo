@@ -317,7 +317,7 @@ private fun EmptyState(running: Boolean, modifier: Modifier) {
         contentDescription = null,
         modifier = modifier
             .padding(bottom = 24.dp)
-            .width(190.dp)
+            .width(140.dp)
             .alpha(if (running) breathe else 0.9f),
     )
 }

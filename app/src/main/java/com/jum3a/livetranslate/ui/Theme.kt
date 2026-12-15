@@ -97,8 +97,8 @@ fun Modifier.appBackground(): Modifier = drawBehind {
 @Composable
 fun Wordmark(modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.height(15.dp))
-        Spacer(Modifier.width(10.dp))
+        Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.height(28.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             "Alo",
             fontFamily = FontFamily.Serif,
