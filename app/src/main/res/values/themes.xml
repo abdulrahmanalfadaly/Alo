@@ -2,7 +2,7 @@
 <resources>
     <color name="window_bg">#10141B</color>
     <!-- The logo sits on no plate: transparent, as asked. -->
-    <color name="ic_launcher_background">#00000000</color>
+    <color name="ic_launcher_background">#10141B</color>
 
     <style name="Theme.Alo" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/window_bg</item>
