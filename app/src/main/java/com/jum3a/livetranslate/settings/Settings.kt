@@ -1,6 +1,7 @@
 package com.jum3a.livetranslate.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -136,9 +137,12 @@ data class AppSettings(
         get() = ((if (from == "ms") talkType.hint else "") + " " + notes.trim()).trim()
 }
 
-class SettingsStore(context: Context) {
+class SettingsStore(context: Context, private val cipher: KeyCipher = KeystoreCipher()) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    private val _state = MutableStateFlow(load())
+    private val _state = MutableStateFlow(load().also { loaded ->
+        // Keys saved before 3.4 were plain text: save them again, encrypted.
+        if (SECRET_KEYS.any { prefs.getString(it, "").orEmpty().let { v -> v.isNotEmpty() && !KeyCipher.isEncrypted(v) } }) save(loaded)
+    })
     val state: StateFlow<AppSettings> = _state.asStateFlow()
     val value: AppSettings get() = _state.value
 
@@ -156,11 +160,24 @@ class SettingsStore(context: Context) {
     private inline fun <reified E : Enum<E>> enumPref(key: String, default: E): E =
         prefs.getString(key, null)?.let { name -> runCatching { enumValueOf<E>(name) }.getOrNull() } ?: default
 
+    /** A saved key: decrypted if it was encrypted; "" if it can't be decrypted any more (it must be entered again). */
+    private fun secret(key: String): String {
+        val stored = prefs.getString(key, null).orEmpty()
+        if (!KeyCipher.isEncrypted(stored)) return stored
+        return cipher.decrypt(stored).orEmpty()
+    }
+
+    /** Saves a key encrypted, but only if it decrypts back to the same text; otherwise as plain text. */
+    private fun SharedPreferences.Editor.putSecret(key: String, value: String) {
+        val enc = value.takeIf { it.isNotEmpty() }?.let(cipher::encrypt)?.takeIf { cipher.decrypt(it) == value }
+        putString(key, enc ?: value)
+    }
+
     private fun load(): AppSettings {
         val d = AppSettings()
         return AppSettings(
-            apiKey = prefs.getString("apiKey", d.apiKey) ?: d.apiKey,
-            claudeKey = prefs.getString("claudeKey", d.claudeKey) ?: d.claudeKey,
+            apiKey = secret("apiKey"),
+            claudeKey = secret("claudeKey"),
             // 3.3 made "Auto" the default (model chosen by Speed); earlier versions saved Opus for everyone.
             claudeModel = if (prefs.getBoolean("claudeModelAuto", false)) enumPref("claudeModel", d.claudeModel) else ClaudeModel.AUTO,
             talkType = enumPref("talkType", d.talkType),
@@ -188,14 +205,18 @@ class SettingsStore(context: Context) {
             keepScreenOn = prefs.getBoolean("keepScreenOn", d.keepScreenOn),
             autoUpdateCheck = prefs.getBoolean("autoUpdateCheck", d.autoUpdateCheck),
             showTiming = prefs.getBoolean("showTiming", d.showTiming),
-            githubToken = prefs.getString("githubToken", d.githubToken) ?: d.githubToken,
+            githubToken = secret("githubToken"),
             autoSendReports = prefs.getBoolean("autoSendReports", d.autoSendReports),
         )
     }
 
+    private companion object {
+        val SECRET_KEYS = listOf("apiKey", "claudeKey", "githubToken")
+    }
+
     private fun save(s: AppSettings) = prefs.edit {
-        putString("apiKey", s.apiKey)
-        putString("claudeKey", s.claudeKey)
+        putSecret("apiKey", s.apiKey)
+        putSecret("claudeKey", s.claudeKey)
         putString("claudeModel", s.claudeModel.name)
         putBoolean("claudeModelAuto", true)
         putString("talkType", s.talkType.name)
@@ -218,7 +239,7 @@ class SettingsStore(context: Context) {
         putBoolean("keepScreenOn", s.keepScreenOn)
         putBoolean("autoUpdateCheck", s.autoUpdateCheck)
         putBoolean("showTiming", s.showTiming)
-        putString("githubToken", s.githubToken)
+        putSecret("githubToken", s.githubToken)
         putBoolean("autoSendReports", s.autoSendReports)
     }
 }

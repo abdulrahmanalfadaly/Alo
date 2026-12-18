@@ -74,16 +74,21 @@ interface ChatBackend {
     ): ChatReply = ChatReply(chat(apiKey, model, system, user, temperature, maxTokens, responseFormat))
 }
 
+/** Speech recognition, separated out so the pipeline can be tested without the network. */
+interface SpeechToText {
+    /** [audio] is a WAV or M4A file; [fileName] says which ("speech.wav", "speech.m4a"). */
+    suspend fun transcribe(apiKey: String, audio: ByteArray, fileName: String, model: String, language: String?, prompt: String?): AsrResult
+}
+
 /** Minimal client for Groq's OpenAI-compatible API (free tier at console.groq.com). */
-class GroqClient(private val http: OkHttpClient) : ChatBackend {
+class GroqClient(private val http: OkHttpClient) : ChatBackend, SpeechToText {
     private val base = "https://api.groq.com/openai/v1"
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     /** Called with Groq's rate-limit headers after every answer (requests left today, tokens left this minute). */
     var onLimit: ((model: String, limit: GroqLimit) -> Unit)? = null
 
-    /** [audio] is a WAV or M4A file; [fileName] tells Groq which ("speech.wav", "speech.m4a"). */
-    suspend fun transcribe(
+    override suspend fun transcribe(
         apiKey: String,
         audio: ByteArray,
         fileName: String,

@@ -1,8 +1,8 @@
 package com.jum3a.livetranslate.session
 
 import com.jum3a.livetranslate.ai.AsrResult
-import com.jum3a.livetranslate.ai.GroqClient
 import com.jum3a.livetranslate.ai.GroqException
+import com.jum3a.livetranslate.ai.SpeechToText
 import com.jum3a.livetranslate.audio.AacEncoder
 import com.jum3a.livetranslate.audio.AudioUtil
 import com.jum3a.livetranslate.diag.Diagnostics
@@ -20,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
  * can't read it, WAV is used for the rest of the session.
  */
 class Recognizer(
-    private val groq: GroqClient,
+    private val groq: SpeechToText,
     private val cacheDir: File,
     private val diag: Diagnostics,
     private val onUsage: (CallUsage) -> Unit,
@@ -37,7 +37,8 @@ class Recognizer(
 
     private val coolUntil = ConcurrentHashMap<String, Long>()
     private val dead: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    @Volatile private var useAac = true
+    /** False: always send WAV (tests, or after the phone's encoder or Groq failed with AAC). */
+    @Volatile var useAac = true
 
     /** Waits (showing why) while every speech-recognition model is at Groq's free limit. */
     suspend fun awaitModel() {

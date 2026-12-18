@@ -45,7 +45,8 @@ android {
                 storePassword = signingValue("storePassword", "SIGNING_STORE_PASSWORD")
                 keyAlias = signingValue("keyAlias", "SIGNING_KEY_ALIAS")
                 keyPassword = signingValue("keyPassword", "SIGNING_KEY_PASSWORD")
-            } else if (isCi) {
+            } else if (isCi && gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
+                // Only release builds need the key; CI test runs build debug only.
                 throw GradleException("Release signing secrets are missing; refusing to build an APK that can't update the installed app.")
             }
         }

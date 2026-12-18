@@ -8,10 +8,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.jum3a.livetranslate.ai.AsrFilter
+import com.jum3a.livetranslate.ai.ChatBackend
 import com.jum3a.livetranslate.ai.ClaudeBackend
 import com.jum3a.livetranslate.ai.ClaudeInterpreter
-import com.jum3a.livetranslate.ai.GroqClient
 import com.jum3a.livetranslate.ai.GroqException
+import com.jum3a.livetranslate.ai.SpeechToText
 import com.jum3a.livetranslate.ai.Translator
 import com.jum3a.livetranslate.audio.AudioCapture
 import com.jum3a.livetranslate.audio.AudioUtil
@@ -142,7 +143,8 @@ data class EngineState(
 class Engine(
     private val app: Context,
     private val settings: SettingsStore,
-    groq: GroqClient,
+    chat: ChatBackend,
+    speech: SpeechToText,
     claude: ClaudeBackend? = null,
     private val diag: Diagnostics,
     private val usage: UsageMeter,
@@ -157,8 +159,8 @@ class Engine(
     private val _meter = MutableStateFlow(Meter())
     val meter: StateFlow<Meter> = _meter.asStateFlow()
 
-    private val translator = Translator(groq, claude).also { it.onUsage = { c -> recordUsage(c) } }
-    private val recognizer = Recognizer(groq, app.cacheDir, diag, { c -> recordUsage(c) }) { n ->
+    private val translator = Translator(chat, claude).also { it.onUsage = { c -> recordUsage(c) } }
+    internal val recognizer = Recognizer(speech, app.cacheDir, diag, { c -> recordUsage(c) }) { n ->
         if (_state.value.notice != n) _state.update { it.copy(notice = n) }
     }
 
@@ -508,7 +510,8 @@ class Engine(
         return cb
     }
 
-    private fun onSegment(seg: Segment, startWall: Long) {
+    /** A finished piece of speech from the microphone (tests call it directly). */
+    internal fun onSegment(seg: Segment, startWall: Long) {
         val norm = AudioUtil.normalize(seg.samples, seg.speechRms, MAX_BOOST_DB)
         val id = ids.incrementAndGet()
         val now = System.currentTimeMillis()

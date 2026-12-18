@@ -64,6 +64,6 @@ object Graph {
     val claude: ClaudeClient by lazy { ClaudeClient(http) }
     val transcripts: TranscriptStore by lazy { TranscriptStore(File(app.filesDir, "sessions"), File(app.filesDir, "transcripts")) }
     val reports: Reports by lazy { Reports(app, http, diag, { settings.value.githubToken }, BuildConfig.DIAG_REPO) }
-    val engine: Engine by lazy { Engine(app, settings, groq, claude, diag, usage, transcripts, reports) }
+    val engine: Engine by lazy { Engine(app, settings, groq, groq, claude, diag, usage, transcripts, reports) }
     val updates: UpdateManager by lazy { UpdateManager(app, http) }
 }
