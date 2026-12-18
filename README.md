@@ -16,9 +16,11 @@ Live speech translation for Android: point the phone at a speaker and follow alo
   sent compressed (AAC), about 8× smaller than WAV.
 - **Interprets like a person, into one or two languages:** with your own Claude key, Claude reads the
   talk so far and translates each new piece, fixing recognition errors and its own last line as the
-  sentence goes on (*Auto* picks Haiku, Sonnet or Opus to match the Speed setting). Without one, free
+  sentence goes on (*Auto* picks Haiku, Sonnet or Opus to match the Speed setting). Its translation
+  appears word by word as Claude writes it. Without one, free
   Groq models translate with the last few lines and a running summary of the talk as context.
-- **Timing and cost on every line:** how long recognition and translation took, which model
+- **Timing and cost on every line:** how long until the first words and the whole translation
+  appeared, how long recognition and translation took, which model
   translated it, and what it cost. *Settings → Usage* adds it up for the session, day, month and all
   time, with the Groq limits you have left.
 - **History:** every talk is saved on the phone as it goes, comes back if the app is closed, and can be

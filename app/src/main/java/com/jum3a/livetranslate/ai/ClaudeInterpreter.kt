@@ -50,6 +50,7 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
         revise: Boolean,
         mode: Mode = Mode.BALANCED,
         notes: String = "",
+        onPartial: ((String?, String?) -> Unit)? = null,
     ): Translator.Result {
         val newSpeech = listOf(carry, speech).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
         val previous = if (revise) history.lastOrNull() else null
@@ -61,6 +62,17 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
             request(previous, newSpeech, targets, earlier.isEmpty() && previous == null, mode, canWait, notes),
             mode.effort,
             mode.timeoutMs,
+            onText = onPartial?.let { show ->
+                val two = targets.size > 1
+                var last: Pair<String?, String?> = null to null
+                { text: String ->
+                    val now = partial(text, "new") to (if (two) partial(text, "new2") else null)
+                    if (now != last && (now.first != null || now.second != null)) {
+                        last = now
+                        show(now.first, now.second)
+                    }
+                }
+            },
         )
         onReply?.invoke(reply)
         return parse(reply.text, newSpeech, targets, previous != null, model, canWait)
@@ -177,6 +189,23 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
             revised = prev,
             revised2 = prev2,
         )
+    }
+
+    /**
+     * What is written so far inside <[name]>, while Claude is still replying: whole words only,
+     * so a half-written word or closing tag never shows. Null until the tag has started.
+     */
+    internal fun partial(text: String, name: String): String? {
+        val open = "<$name>"
+        val start = text.indexOf(open)
+        if (start < 0) return null
+        val from = start + open.length
+        val end = text.indexOf("</$name>", from)
+        if (end >= 0) return clean(text.substring(from, end))
+        var body = text.substring(from)
+        body.lastIndexOf('<').takeIf { it >= 0 }?.let { body = body.substring(0, it) }
+        val wordEnd = body.indexOfLast { it.isWhitespace() }
+        return if (wordEnd < 0) null else clean(body.substring(0, wordEnd))
     }
 
     private fun tag(text: String, name: String): String? =

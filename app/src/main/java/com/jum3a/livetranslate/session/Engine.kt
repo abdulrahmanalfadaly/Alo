@@ -73,12 +73,17 @@ data class LineTiming(
     val mtEnd: Long = 0,
     val mtModel: String? = null,
     val costUsd: Double = 0.0,
+    /** When Claude's first words appeared (its reply is streamed); null when the translation came all at once. */
+    val mtFirst: Long? = null,
 ) {
     val asrMs: Long? get() = if (asrStart > 0 && asrEnd >= asrStart) asrEnd - asrStart else null
     val mtMs: Long? get() = if (mtStart > 0 && mtEnd >= mtStart) mtEnd - mtStart else null
 
     /** From the end of the speech to the translation on screen. */
     val totalMs: Long? get() = if (mtEnd > 0 && spokenEnd > 0 && mtEnd >= spokenEnd) mtEnd - spokenEnd else null
+
+    /** From the end of the speech to the first translated words on screen. */
+    val firstMs: Long? get() = mtFirst?.takeIf { spokenEnd > 0 && it >= spokenEnd }?.let { it - spokenEnd }
 }
 
 data class Entry(
@@ -713,7 +718,14 @@ class Engine(
         // The line Claude may rewrite now that it hears what came next.
         val previous = if (inOrder) lastTranslated(before = id) else null
         val mtStart = System.currentTimeMillis()
+        val before = find(id)
         updateEntry(id) { it.copy(status = EntryStatus.TRANSLATING, error = null) }
+        // Claude's words appear as they are written; the finished reply then replaces them.
+        var firstWords = 0L
+        val onPartial: (String?, String?) -> Unit = { t1, t2 ->
+            if (firstWords == 0L) firstWords = System.currentTimeMillis()
+            updateEntry(id) { if (it.status == EntryStatus.TRANSLATING) it.copy(text = t1 ?: it.text, text2 = t2 ?: it.text2) else it }
+        }
         try {
             val r = translator.translate(
                 s.apiKey,
@@ -731,6 +743,7 @@ class Engine(
                     mode = claudeMode(s),
                 ),
                 claudeChoice(s),
+                onPartial,
             )
             val mtEnd = System.currentTimeMillis()
             postAiNotice()
@@ -759,7 +772,8 @@ class Engine(
             }
             diag.log(
                 "mt",
-                "#$id $model ${mtEnd - mtStart} ms · in ${r.usage?.inputTokens ?: 0} cache ${r.usage?.cacheReadTokens ?: 0}" +
+                "#$id $model ${mtEnd - mtStart} ms" + (if (firstWords > 0) " (first words ${firstWords - mtStart} ms)" else "") +
+                    " · in ${r.usage?.inputTokens ?: 0} cache ${r.usage?.cacheReadTokens ?: 0}" +
                     "/${r.usage?.cacheWriteTokens ?: 0} out ${r.usage?.outputTokens ?: 0} · \$${"%.4f".format(cost)} · $outcome" +
                     (if (r.revisesPrevious) " · revised previous" else "") +
                     (if (r.carry.isNotBlank()) " · carry \"${r.carry.take(60)}\"" else ""),
@@ -782,7 +796,12 @@ class Engine(
                 }
             }
             if (r.waiting) {
-                updateEntry(id) { it.copy(status = EntryStatus.WAITING, timing = it.timing?.copy(costUsd = it.timing.costUsd + cost)) }
+                updateEntry(id) {
+                    it.copy(
+                        status = EntryStatus.WAITING, text = null, text2 = null,
+                        timing = it.timing?.copy(costUsd = it.timing.costUsd + cost),
+                    )
+                }
             } else if (r.isEmpty) {
                 removeEntry(id) // noise, merged into the previous line, or held back to finish the sentence next time
             } else {
@@ -790,7 +809,10 @@ class Engine(
                     it.copy(
                         source = r.source.ifBlank { asr }, text = r.text, text2 = r.text2, status = EntryStatus.DONE,
                         timing = (it.timing ?: LineTiming(spokenEnd = 0)).let { t ->
-                            t.copy(mtStart = mtStart, mtEnd = mtEnd, mtModel = model, costUsd = t.costUsd + cost)
+                            t.copy(
+                                mtStart = mtStart, mtEnd = mtEnd, mtModel = model, costUsd = t.costUsd + cost,
+                                mtFirst = firstWords.takeIf { f -> f > 0 },
+                            )
                         },
                     )
                 }
@@ -800,6 +822,8 @@ class Engine(
             throw e
         } catch (e: Exception) {
             diag.log("mt", "#$id failed: ${e.javaClass.simpleName}: ${e.message}")
+            // Words streamed before the failure go away again.
+            updateEntry(id) { it.copy(text = before?.text, text2 = before?.text2) }
             if (inOrder) {
                 // Keep the held-back words with this line, so Retry translates them together.
                 lastMtId = id

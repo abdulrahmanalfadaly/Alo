@@ -193,18 +193,51 @@ class TranslatorTest {
         val fresh = mutableListOf<String>()
         val efforts = mutableListOf<String>()
         var calls = 0
-        override suspend fun complete(apiKey: String, model: String, system: String, cached: List<String>, fresh: String, effort: String, timeoutMs: Long): ClaudeBackend.Reply {
+        override suspend fun complete(
+            apiKey: String, model: String, system: String, cached: List<String>, fresh: String, effort: String, timeoutMs: Long,
+            onText: ((String) -> Unit)?,
+        ): ClaudeBackend.Reply {
             calls++
             systems += system
             efforts += effort
             this.cached += cached.joinToString("")
             this.fresh += fresh
-            return ClaudeBackend.Reply(queue.removeAt(0)())
+            val text = queue.removeAt(0)()
+            // Streams the reply a few characters at a time, like the real API.
+            if (onText != null) for (end in 5..text.length step 5) onText(text.substring(0, end))
+            onText?.invoke(text)
+            return ClaudeBackend.Reply(text)
         }
         override suspend fun checkKey(apiKey: String) = Unit
     }
 
     private val choice = Translator.ClaudeChoice("sk-ant-test", "claude-opus-5-5")
+
+    @Test
+    fun `Claude's words are shown while it writes, whole words only`() = runBlocking {
+        val claude = FakeClaude({ "<previous>Fixed.</previous> <new>Good morning to you all.</new> <new2>صباح الخير للجميع.</new2>" })
+        val seen = mutableListOf<Pair<String?, String?>>()
+        val r = Translator(FakeBackend(), claude, sleep = {})
+            .translate("k", models, request(targets = listOf("English", "Arabic")), choice) { a, b -> seen += a to b }
+        assertEquals("Good morning to you all.", r.text)
+        assertTrue(seen.size >= 3)
+        assertEquals("Good morning to you all." to "صباح الخير للجميع.", seen.last())
+        // Every step is whole words that grow, never a half word or a tag.
+        for ((a, _) in seen) a?.let { assertTrue(it, "Good morning to you all.".startsWith(it) && !it.contains("<")) }
+        assertTrue(seen.zipWithNext().all { (x, y) -> (y.first?.length ?: 0) >= (x.first?.length ?: 0) })
+    }
+
+    @Test
+    fun `partial text stops at the last whole word and hides a half-written tag`() {
+        val i = ClaudeInterpreter(FakeClaude())
+        assertNull(i.partial("<previous>x</previous> <ne", "new"))
+        assertNull(i.partial("<new>Goo", "new"))
+        assertEquals("Good", i.partial("<new>Good mor", "new"))
+        assertEquals("Good morning.", i.partial("<new>Good morning. </", "new"))
+        assertEquals("Good morning.", i.partial("<new>Good morning.</new> <new2>صباح", "new"))
+        assertNull(i.partial("<new>Good morning.</new> <new2>صباح", "new2"))
+        assertNull(i.partial("<new>Good morning.</new>", "new2"))
+    }
 
     @Test
     fun `with a Claude key, Claude translates and Groq is not called`() = runBlocking {

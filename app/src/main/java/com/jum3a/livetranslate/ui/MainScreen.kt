@@ -488,12 +488,19 @@ private fun EntryItem(e: Entry, settings: AppSettings, onRetry: (Long) -> Unit) 
     }
 }
 
-/** "3.8s · ASR 1.2s · Sonnet 2.4s · $0.0021": from the end of the speech to the translation, and each step. */
+/**
+ * "1.9–3.8s · ASR 1.2s · Sonnet 2.4s · $0.0021": from the end of the speech to the first translated
+ * words and to the finished translation, then each step.
+ */
 internal fun timingLabel(e: Entry): String? {
     val t = e.timing ?: return null
-    fun sec(ms: Long) = String.format(Locale.US, "%.1fs", ms / 1000.0)
+    fun num(ms: Long) = String.format(Locale.US, "%.1f", ms / 1000.0)
+    fun sec(ms: Long) = num(ms) + "s"
     return buildList {
-        t.totalMs?.let { add(sec(it)) }
+        t.totalMs?.let { total ->
+            val first = t.firstMs?.takeIf { it < total - 100 }
+            add(if (first != null) "${num(first)}–${sec(total)}" else sec(total))
+        }
         t.asrMs?.let { add("ASR ${sec(it)}") }
         t.mtMs?.let { add("${UsageMeter.shortModel(t.mtModel).ifBlank { "AI" }} ${sec(it)}") }
         if (t.costUsd > 0) add(UsageMeter.money(t.costUsd))

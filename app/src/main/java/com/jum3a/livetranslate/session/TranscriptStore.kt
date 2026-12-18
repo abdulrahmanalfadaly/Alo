@@ -115,7 +115,8 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
                         .put("asrStart", t.asrStart).put("asrEnd", t.asrEnd).put("asrModel", t.asrModel ?: "")
                         .put("uploadBytes", t.uploadBytes).put("uploadFormat", t.uploadFormat ?: "")
                         .put("mtStart", t.mtStart).put("mtEnd", t.mtEnd).put("mtModel", t.mtModel ?: "")
-                        .put("cost", t.costUsd),
+                        .put("cost", t.costUsd)
+                        .apply { t.mtFirst?.let { put("mtFirst", it) } },
                 )
             }
         }
@@ -139,6 +140,7 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
                     uploadBytes = t.optInt("uploadBytes"), uploadFormat = t.optString("uploadFormat").ifEmpty { null },
                     mtStart = t.optLong("mtStart"), mtEnd = t.optLong("mtEnd"), mtModel = t.optString("mtModel").ifEmpty { null },
                     costUsd = t.optDouble("cost", 0.0),
+                    mtFirst = t.optLong("mtFirst").takeIf { it > 0 },
                 )
             },
         )

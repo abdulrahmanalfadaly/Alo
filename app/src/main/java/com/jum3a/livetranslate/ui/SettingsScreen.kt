@@ -493,7 +493,7 @@ private fun UsageDialog(title: String, totals: UsageTotals, limits: Map<String, 
                                 add("${u.calls} calls")
                                 if (u.audioMs > 0) add(UsageMeter.minutes(u.audioMs))
                                 if (u.input + u.cacheRead + u.cacheWrite > 0) add("in ${UsageMeter.tokens(u.input + u.cacheRead + u.cacheWrite)}")
-                                if (u.cacheRead > 0) add("cached ${UsageMeter.tokens(u.cacheRead)}")
+                                if (u.cacheRead > 0) add("${u.cacheRead * 100 / (u.input + u.cacheRead + u.cacheWrite)}% cached")
                                 if (u.output > 0) add("out ${UsageMeter.tokens(u.output)}")
                             }.joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,

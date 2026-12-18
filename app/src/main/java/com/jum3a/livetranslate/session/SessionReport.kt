@@ -37,6 +37,7 @@ object SessionReport {
             val timings = done.mapNotNull { it.timing }
             appendLine("- Lines: ${done.size} translated, ${failed.size} failed, ${lines.size - done.size - failed.size} unfinished")
             appendLine("- Audio: ${UsageMeter.minutes(timings.sumOf { it.audioMs })}")
+            stats("Speech end → first words", timings.mapNotNull { it.firstMs })?.let { appendLine("- $it") }
             stats("Speech end → translation", timings.mapNotNull { it.totalMs })?.let { appendLine("- $it") }
             stats("Recognition", timings.mapNotNull { it.asrMs })?.let { appendLine("- $it") }
             stats("Translation", timings.mapNotNull { it.mtMs })?.let { appendLine("- $it") }
@@ -65,13 +66,13 @@ object SessionReport {
             }
             appendLine()
             appendLine("## Lines")
-            appendLine("| # | Time | Audio | Recognition | Translation | Total | Model | Upload | Cost | Status |")
-            appendLine("|---:|---|---:|---:|---:|---:|---|---:|---:|---|")
+            appendLine("| # | Time | Audio | Recognition | Translation | First words | Total | Model | Upload | Cost | Status |")
+            appendLine("|---:|---|---:|---:|---:|---:|---:|---|---:|---:|---|")
             for (e in lines) {
                 val t = e.timing
                 appendLine(
                     "| ${e.id} | ${clock.format(Date(e.time))} | ${sec(t?.audioMs)} | ${sec(t?.asrMs)} ${t?.asrModel.orEmpty()} | " +
-                        "${sec(t?.mtMs)} | ${sec(t?.totalMs)} | ${t?.mtModel.orEmpty()} | " +
+                        "${sec(t?.mtMs)} | ${sec(t?.firstMs)} | ${sec(t?.totalMs)} | ${t?.mtModel.orEmpty()} | " +
                         "${t?.uploadBytes?.takeIf { it > 0 }?.let { "${it / 1024} KB ${t.uploadFormat.orEmpty()}" }.orEmpty()} | " +
                         "${t?.costUsd?.takeIf { it > 0 }?.let { "%.4f".format(it) }.orEmpty()} | ${e.status.name.lowercase()}${e.error?.let { ": $it" }.orEmpty()} |",
                 )

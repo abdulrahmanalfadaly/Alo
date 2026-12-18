@@ -103,17 +103,24 @@ class Translator(
      * Interprets one chunk. With [claudeChoice], Claude is used first; if it can't answer (bad key,
      * limit, outage, declined passage), the free Groq models take over automatically.
      */
-    suspend fun translate(apiKey: String, models: List<String>, req: Request, claudeChoice: ClaudeChoice? = null): Result {
-        val result = tryClaude(claudeChoice, req)
+    /** [onPartial]: Claude's translation so far (first and second language), while it is still writing. */
+    suspend fun translate(
+        apiKey: String,
+        models: List<String>,
+        req: Request,
+        claudeChoice: ClaudeChoice? = null,
+        onPartial: ((String?, String?) -> Unit)? = null,
+    ): Result {
+        val result = tryClaude(claudeChoice, req, onPartial)
             ?: withModels(models) { model -> attempt(apiKey, model, req, FORMAT_SCHEMA) }
         // A suspiciously long "unfinished" tail would delay too much speech: translate everything instead.
         if (!req.finish && !result.waiting && result.carry.length > MAX_CARRY_CHARS) {
-            return translate(apiKey, models, req.copy(finish = true), claudeChoice)
+            return translate(apiKey, models, req.copy(finish = true), claudeChoice, onPartial)
         }
         return result
     }
 
-    private suspend fun tryClaude(choice: ClaudeChoice?, req: Request): Result? {
+    private suspend fun tryClaude(choice: ClaudeChoice?, req: Request, onPartial: ((String?, String?) -> Unit)? = null): Result? {
         val api = claude ?: return null
         if (choice == null || choice.apiKey.isBlank()) {
             claudeProblem = null
@@ -131,6 +138,7 @@ class Translator(
                 revise = !req.finish,
                 mode = req.mode,
                 notes = req.summary,
+                onPartial = onPartial,
             )
             claudeProblem = null
             result.usage?.let { onUsage?.invoke(it) }
