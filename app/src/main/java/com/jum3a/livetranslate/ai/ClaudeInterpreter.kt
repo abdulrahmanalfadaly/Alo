@@ -57,9 +57,15 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
         val earlier = if (previous != null) history.dropLast(1) else history
         val canWait = mode == Mode.ACCURATE && revise && carry.isBlank()
         val started = System.currentTimeMillis()
+        // Full blocks of the talk are cached; the unfinished last block changes with every piece,
+        // so it goes with the new part (caching it would cost extra each time and never be reused).
+        val blocks = talkBlocks(earlier, targets)
+        val full = blocks.take(fullBlocks(earlier.size))
+        val open = blocks.drop(full.size).joinToString("")
+        val ask = request(previous, newSpeech, targets, earlier.isEmpty() && previous == null, mode, canWait, notes)
         val reply = api.complete(
-            apiKey, model, system(context, from, mode), talkBlocks(earlier, targets),
-            request(previous, newSpeech, targets, earlier.isEmpty() && previous == null, mode, canWait, notes),
+            apiKey, model, system(context, from, mode), full,
+            if (open.isBlank()) ask else "$open\n$ask",
             mode.effort,
             mode.timeoutMs,
             onText = onPartial?.let { show ->
@@ -93,6 +99,9 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
         )
         if (context.isNotBlank()) append("\n").append(context.trim())
     }
+
+    /** How many of [talkBlocks] are full ([BLOCK] lines), for a history of [size] lines. */
+    internal fun fullBlocks(size: Int): Int = if (size <= 0) 0 else (size - windowStart(size)) / BLOCK
 
     /**
      * The talk so far in blocks of [BLOCK] lines. A full block never changes, so the cache keeps it;

@@ -32,7 +32,10 @@ class Recognizer(
         val model: String,
         val bytes: Int,
         val format: String,
+        /** The request to Groq. */
         val ms: Long,
+        /** Compressing the audio before sending it. */
+        val encodeMs: Long = 0,
     )
 
     private val coolUntil = ConcurrentHashMap<String, Long>()
@@ -54,7 +57,14 @@ class Recognizer(
 
     suspend fun transcribe(apiKey: String, pcm: ShortArray, sampleRate: Int, prompt: String, language: String?): Result {
         val audioMs = pcm.size * 1000L / sampleRate
+        val encodeStart = System.currentTimeMillis()
         var (audio, name) = encode(pcm, sampleRate)
+        val encodeMs = System.currentTimeMillis() - encodeStart
+        if (name.endsWith(".m4a") && encodeMs > SLOW_ENCODE_MS) {
+            // Compressing took longer than sending the bigger file would: send WAV from now on.
+            useAac = false
+            diag.log("asr", "AAC encoding took $encodeMs ms, using wav")
+        }
         var failures = 0
         var limitWaits = 0
         var lastError: Exception? = null
@@ -77,7 +87,7 @@ class Recognizer(
                 val ms = System.currentTimeMillis() - started
                 notice(null)
                 onUsage(CallUsage(model = model, audioMs = audioMs, ms = ms))
-                return Result(asr, model, audio.size, name.substringAfterLast('.'), ms)
+                return Result(asr, model, audio.size, name.substringAfterLast('.'), ms, encodeMs)
             } catch (e: GroqException) {
                 lastError = e
                 diag.log("asr", "$model failed HTTP ${e.httpCode}: ${e.message}")
@@ -121,5 +131,10 @@ class Recognizer(
             }
         }
         return AudioUtil.wav(pcm, sampleRate) to "speech.wav"
+    }
+
+    private companion object {
+        /** Slower than this, compressing costs more time than it saves on the upload. */
+        const val SLOW_ENCODE_MS = 1_200L
     }
 }

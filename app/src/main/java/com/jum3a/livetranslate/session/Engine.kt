@@ -590,8 +590,10 @@ class Engine(
         }
         try {
             val pcm = joinAudio(batch.mapNotNull { audio[it] })
-            val prompt = whisperPrompt(s)
             val asrLanguage = s.fromLanguage?.code ?: autoLanguage()
+            // While the language is still being detected, the previous words (maybe in another
+            // language) would push Whisper to write in that language: e.g. Malay speech written in English.
+            val prompt = whisperPrompt(s, withPrevious = asrLanguage != null)
             val result = recognizer.transcribe(s.apiKey, pcm, AudioCapture.SAMPLE_RATE, prompt, asrLanguage)
             val asrEnd = System.currentTimeMillis()
             batch.forEach { audio.remove(it) }
@@ -613,7 +615,7 @@ class Engine(
             diag.log(
                 "asr",
                 "#$id ${batch.size} piece(s) $audioMs ms → ${result.model} ${result.format} ${result.bytes / 1024} KB " +
-                    "${result.ms} ms · ${result.asr.language ?: "?"} · " +
+                    "(encode ${result.encodeMs} ms) ${result.ms} ms · ${result.asr.language ?: "?"} · " +
                     "\"${text.ifBlank { "(dropped: ${result.asr.text.trim().take(60)})" }.take(100)}\"",
             )
             if (text.isBlank()) {
@@ -737,6 +739,7 @@ class Engine(
                     carry = carryIn,
                     speech = asr,
                     from = s.fromLanguage?.name ?: entry.lang.orEmpty(),
+                    fromChosen = s.fromLanguage != null,
                     targets = s.targets.map { it.name },
                     finish = !inOrder,
                     history = if (s.claudeKey.isBlank()) emptyList() else recentTurns(before = id, count = Int.MAX_VALUE),
@@ -856,6 +859,7 @@ class Engine(
                     carry = "",
                     speech = text,
                     from = s.fromLanguage?.name ?: line?.lang.orEmpty(),
+                    fromChosen = s.fromLanguage != null,
                     targets = s.targets.map { it.name },
                     finish = true,
                     history = if (s.claudeKey.isBlank()) emptyList() else recentTurns(before = Long.MAX_VALUE, count = Int.MAX_VALUE),
@@ -1017,10 +1021,10 @@ class Engine(
         listOfNotNull(a?.takeIf { it.isNotBlank() }, b?.takeIf { it.isNotBlank() }).joinToString(" ").ifBlank { null }
 
     /** Vocabulary hint + the tail of what was just said, so Whisper keeps names and spelling consistent. */
-    private fun whisperPrompt(s: AppSettings): String {
+    private fun whisperPrompt(s: AppSettings, withPrevious: Boolean = true): String {
         // Whisper reads at most ~224 tokens of prompt: the latest words matter most, so they go last
         // and the vocabulary hint is trimmed to fit around them.
-        val tail = lastSpeech.takeLast(250).trim()
+        val tail = if (withPrevious) lastSpeech.takeLast(250).trim() else ""
         val hint = s.asrHint.trim().take(560 - tail.length)
         return "$hint $tail".trim()
     }

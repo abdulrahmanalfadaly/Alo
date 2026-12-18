@@ -214,6 +214,29 @@ class TranslatorTest {
     private val choice = Translator.ClaudeChoice("sk-ant-test", "claude-opus-5-5")
 
     @Test
+    fun `the cached part stays the same from piece to piece, whatever language was detected`() = runBlocking {
+        val claude = FakeClaude({ "<new>a</new>" }, { "<new>b</new>" }, { "<new>c</new>" })
+        val t = Translator(FakeBackend(), claude, sleep = {})
+        val history = (1..23).map { Translator.Turn("Ayat $it.", "Line $it.", null) }
+        // Whisper guessed a different language for each piece.
+        for ((n, lang) in listOf(23 to "Malay", 24 to "English", 25 to "Arabic")) {
+            val h = history + (24..n).map { Translator.Turn("Ayat $it.", "Line $it.", null) }
+            t.translate("k", models, request().copy(history = h.take(n), from = lang, fromChosen = false), choice)
+        }
+        assertEquals(1, claude.systems.distinct().size)
+        assertTrue(!claude.systems.first().contains("Malay"))
+        assertEquals(1, claude.cached.distinct().size) // lines 1-20, read from the cache every time
+        assertTrue(claude.cached.first().contains("English: Line 20.") && !claude.cached.first().contains("Line 21."))
+    }
+
+    @Test
+    fun `a language the user chose is in Claude's instructions`() = runBlocking {
+        val claude = FakeClaude({ "x" })
+        Translator(FakeBackend(), claude, sleep = {}).translate("k", models, request().copy(from = "Malay", fromChosen = true), choice)
+        assertTrue(claude.systems.single().contains("speaking in Malay"))
+    }
+
+    @Test
     fun `Claude's words are shown while it writes, whole words only`() = runBlocking {
         val claude = FakeClaude({ "<previous>Fixed.</previous> <new>Good morning to you all.</new> <new2>صباح الخير للجميع.</new2>" })
         val seen = mutableListOf<Pair<String?, String?>>()
@@ -261,8 +284,12 @@ class TranslatorTest {
         assertTrue(claude.systems.single().contains("speaking in Malay"))
         assertTrue(claude.systems.single().contains("It is the Friday khutbah."))
         assertTrue(claude.systems.single().length < 800)
-        assertTrue(claude.cached.single().contains("English: Line 49."))
         assertTrue(claude.cached.single().contains("Said: Ayat 1.")) // whole talk while under 80 lines
+        // Full blocks of ten lines are cached; the unfinished block goes with the new speech.
+        assertTrue(claude.cached.single().contains("English: Line 40."))
+        assertTrue(!claude.cached.single().contains("Line 41."))
+        assertTrue(claude.fresh.single().contains("Said: Ayat 41."))
+        assertTrue(claude.fresh.single().contains("English: Line 49."))
         assertTrue(!claude.cached.single().contains("Line 50.")) // the previous piece is sent separately
         assertTrue(claude.fresh.single().contains("Previous piece:\nSaid: Ayat 50.\nEnglish: Line 50."))
         assertTrue(claude.fresh.single().contains("Sidang Jumaat Rasulullah SAW bersabda"))

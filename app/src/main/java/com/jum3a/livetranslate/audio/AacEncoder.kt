@@ -38,41 +38,48 @@ object AacEncoder {
                 var inputDone = false
                 var outputDone = false
                 val deadline = System.nanoTime() + 15_000_000_000L
+                // Fill every free input buffer and collect every finished frame on each pass, waiting
+                // only when the encoder has nothing ready. (Taking one frame per 10 ms wait made a
+                // 13-second piece take about 3 seconds to compress.)
                 while (!outputDone) {
                     if (System.nanoTime() > deadline) throw IOException("AAC encoder timed out")
-                    if (!inputDone) {
-                        val inIndex = codec.dequeueInputBuffer(10_000)
-                        if (inIndex >= 0) {
-                            val buf = codec.getInputBuffer(inIndex) ?: throw IOException("No encoder input buffer")
-                            buf.clear()
-                            val n = min(buf.remaining() / 2, pcm.size - inPos)
-                            val ptsUs = inPos * 1_000_000L / sampleRate
-                            if (n <= 0) {
-                                codec.queueInputBuffer(inIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                inputDone = true
-                            } else {
-                                buf.order(ByteOrder.nativeOrder()).asShortBuffer().put(pcm, inPos, n)
-                                codec.queueInputBuffer(inIndex, 0, n * 2, ptsUs, 0)
-                                inPos += n
-                            }
+                    var fed = false
+                    while (!inputDone) {
+                        val inIndex = codec.dequeueInputBuffer(0)
+                        if (inIndex < 0) break
+                        val buf = codec.getInputBuffer(inIndex) ?: throw IOException("No encoder input buffer")
+                        buf.clear()
+                        val n = min(buf.remaining() / 2, pcm.size - inPos)
+                        val ptsUs = inPos * 1_000_000L / sampleRate
+                        if (n <= 0) {
+                            codec.queueInputBuffer(inIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            buf.order(ByteOrder.nativeOrder()).asShortBuffer().put(pcm, inPos, n)
+                            codec.queueInputBuffer(inIndex, 0, n * 2, ptsUs, 0)
+                            inPos += n
                         }
+                        fed = true
                     }
-                    val outIndex = codec.dequeueOutputBuffer(info, 10_000)
-                    if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        track = muxer.addTrack(codec.outputFormat)
-                        muxer.start()
-                        muxing = true
-                    } else if (outIndex >= 0) {
-                        val out = codec.getOutputBuffer(outIndex)
-                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
-                        if (info.size > 0 && muxing && out != null) {
-                            out.position(info.offset)
-                            out.limit(info.offset + info.size)
-                            muxer.writeSampleData(track, out, info)
-                            written++
+                    var outIndex = codec.dequeueOutputBuffer(info, if (fed) 0L else 2_000L)
+                    while (outIndex != MediaCodec.INFO_TRY_AGAIN_LATER && !outputDone) {
+                        if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            track = muxer.addTrack(codec.outputFormat)
+                            muxer.start()
+                            muxing = true
+                        } else if (outIndex >= 0) {
+                            val out = codec.getOutputBuffer(outIndex)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+                            if (info.size > 0 && muxing && out != null) {
+                                out.position(info.offset)
+                                out.limit(info.offset + info.size)
+                                muxer.writeSampleData(track, out, info)
+                                written++
+                            }
+                            codec.releaseOutputBuffer(outIndex, false)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
                         }
-                        codec.releaseOutputBuffer(outIndex, false)
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                        if (!outputDone) outIndex = codec.dequeueOutputBuffer(info, 0)
                     }
                 }
             } finally {

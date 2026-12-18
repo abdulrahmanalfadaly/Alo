@@ -61,7 +61,8 @@ object SessionReport {
             if (limits.isNotEmpty()) {
                 appendLine()
                 appendLine("Groq limits left: " + limits.entries.joinToString(" · ") { (m, l) ->
-                    "$m ${l.requestsLeft ?: "?"}/${l.requestsLimit ?: "?"} requests today, ${l.tokensLeft ?: "?"}/${l.tokensLimit ?: "?"} tokens this minute"
+                    "$m ${l.requestsLeft ?: "?"}/${l.requestsLimit ?: "?"} requests today" +
+                        (l.tokensLimit?.let { ", ${l.tokensLeft ?: "?"}/$it tokens this minute" } ?: "")
                 })
             }
             appendLine()

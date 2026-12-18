@@ -65,6 +65,12 @@ class Translator(
         val history: List<Turn> = emptyList(),
         /** For Claude: the Speed setting (how pieces are handled, how hard it thinks). */
         val mode: ClaudeInterpreter.Mode = ClaudeInterpreter.Mode.BALANCED,
+        /**
+         * [from] was chosen by the user, not detected on this piece. Claude is told the language only
+         * then: a per-piece guess is often wrong (Quran verses heard as "English") and would change
+         * Claude's instructions, so its cached copy of the talk couldn't be reused.
+         */
+        val fromChosen: Boolean = true,
     ) {
         val joined: String get() = listOf(carry, speech).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
         val two: Boolean get() = targets.size > 1
@@ -131,7 +137,7 @@ class Translator(
         return try {
             // Claude gets only a few lines of instruction and the whole talk so far, and works out the rest itself.
             val result = ClaudeInterpreter(api).interpret(
-                choice.apiKey, choice.model, req.setting, req.from, req.targets,
+                choice.apiKey, choice.model, req.setting, if (req.fromChosen) req.from else "", req.targets,
                 history = req.history.ifEmpty { req.previous },
                 carry = req.carry, speech = req.speech,
                 // A retry of an older line is translated on its own: the line before it isn't "previous".
