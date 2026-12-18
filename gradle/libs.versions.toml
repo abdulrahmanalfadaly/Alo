@@ -1,16 +1,16 @@
 [versions]
-agp = "9.1.0"
-kotlin = "2.3.0"
-composeBom = "2026.03.01"
+agp = "9.5.3"
+kotlin = "2.5.0"
+composeBom = "2026.12.00"
 coreKtx = "1.17.0"
 activityCompose = "1.12.4"
 lifecycle = "2.10.0"
-coroutines = "1.10.2"
-okhttp = "4.12.0"
+coroutines = "1.11.0"
+okhttp = "5.5.1"
 junit = "4.13.2"
 robolectric = "4.18.1"
 roborazzi = "1.82.0"
-json = "20240303"
+json = "20261213"
 
 [libraries]
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
