@@ -6,25 +6,23 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-enum class MicSource(val title: String, val short: String, val detail: String) {
-    AUTO(
-        "Automatic (recommended)", "Auto",
-        "Uses the mode that works best on this phone, and switches by itself if one gives no sound.",
-    ),
-    UNPROCESSED("Raw microphone", "Raw mic", "Full microphone range with no phone filtering."),
-    VOICE_RECOGNITION("Speech mode", "Speech mic", "Lightly cleaned signal tuned for speech-to-text."),
-    CAMCORDER("Far-field mode", "Far-field mic", "Tuned for distant sound; often uses the back microphone."),
-    MIC("Standard mode", "Standard mic", "The phone's default microphone processing."),
+/** AUTO uses the mode that works best on this phone, and switches by itself if one gives no sound. */
+enum class MicSource(val title: String, val short: String) {
+    AUTO("Automatic", "Auto"),
+    UNPROCESSED("Raw microphone", "Raw mic"),
+    VOICE_RECOGNITION("Speech mode", "Speech mic"),
+    CAMCORDER("Far-field mode", "Far-field mic"),
+    MIC("Standard mode", "Standard mic"),
 }
 
 /**
  * Optional mode: what kind of talk it is. General needs nothing; the others give the translator a
  * line of context (and, for Malay speech, recognition hints for Whisper).
  */
-enum class TalkType(val title: String, val detail: String, val topic: String, val hint: String) {
-    GENERAL("General", "Any speech, talk or conversation", "", ""),
+enum class TalkType(val title: String, val topic: String, val hint: String) {
+    GENERAL("General", "", ""),
     UNIVERSITY(
-        "Lecture", "Class or academic lecture",
+        "Lecture",
         "It is a university lecture. Technical and academic terms may be said in English.",
         "Kuliah universiti. Baiklah pelajar sekalian, hari ini kita akan belajar tentang",
     ),
@@ -32,37 +30,37 @@ enum class TalkType(val title: String, val detail: String, val topic: String, va
 
 /**
  * Trade-off between how fast the translation appears and how much context the AI gets.
+ * - Fast: the translation appears almost as soon as words are spoken, then fixes itself as the sentence goes on.
+ * - Balanced: good translations with a short delay.
+ * - Accurate: waits for the speaker to finish a thought, then takes its time.
  * Pieces are cut at a pause once they are [minSegMs] long; the pause needed shrinks from
  * [pauseStartMs] to [pauseEndMs] as the piece grows, and at [maxSegMs] it is cut anyway.
  */
 enum class Pace(
     val title: String,
-    val detail: String,
     val minSegMs: Int,
     val maxSegMs: Int,
     val pauseStartMs: Int,
     val pauseEndMs: Int,
 ) {
-    FAST(
-        "Fast",
-        "The translation appears almost as soon as words are spoken, then fixes itself as each sentence goes on " +
-            "(fixing needs a Claude key). Uses more of the free quota.",
-        2_000, 5_000, 450, 200,
-    ),
-    BALANCED("Balanced", "Good translations with a short delay.", 9_000, 16_000, 600, 210),
-    ACCURATE(
-        "Accurate",
-        "Waits until the speaker finishes a thought or stops talking, then takes its time for the best translation. " +
-            "Arrives later than the others.",
-        12_000, 28_000, 800, 350,
-    ),
+    FAST("Fast", 2_000, 5_000, 450, 200),
+    BALANCED("Balanced", 9_000, 16_000, 600, 210),
+    ACCURATE("Accurate", 12_000, 28_000, 800, 350),
 }
 
-/** Claude models offered as the translator when the user adds a Claude key. */
+/** Claude models offered as the translator when the user adds a Claude key. AUTO picks one by Speed. */
 enum class ClaudeModel(val id: String, val title: String) {
+    AUTO("", "Auto"),
     OPUS("claude-opus-5-5", "Opus 5.5"),
     SONNET("claude-sonnet-5-5", "Sonnet 5.5"),
-    HAIKU("claude-haiku-5-5", "Haiku 5.5"),
+    HAIKU("claude-haiku-5-5", "Haiku 5.5");
+
+    /** The model to use at this Speed: Fast → Haiku, Balanced → Sonnet, Accurate → Opus. */
+    fun resolve(pace: Pace): ClaudeModel = if (this != AUTO) this else when (pace) {
+        Pace.FAST -> HAIKU
+        Pace.BALANCED -> SONNET
+        Pace.ACCURATE -> OPUS
+    }
 }
 
 object Defaults {
@@ -83,7 +81,7 @@ data class AppSettings(
     val apiKey: String = "",
     /** Optional Claude API key (Claude Console). When set, Claude translates and Groq is the backup. */
     val claudeKey: String = "",
-    val claudeModel: ClaudeModel = ClaudeModel.OPUS,
+    val claudeModel: ClaudeModel = ClaudeModel.AUTO,
     val talkType: TalkType = TalkType.GENERAL,
     /** Spoken language code, or [Languages.AUTO] to detect it. */
     val from: String = Languages.AUTO,
@@ -109,6 +107,12 @@ data class AppSettings(
     val showMalay: Boolean = true,
     val keepScreenOn: Boolean = true,
     val autoUpdateCheck: Boolean = true,
+    /** Show under each line how long it took and which model translated it. */
+    val showTiming: Boolean = true,
+    /** GitHub token for uploading reports to the private diagnostics repository ("" = off). */
+    val githubToken: String = "",
+    /** Upload reports by themselves (after each session, and crash reports). */
+    val autoSendReports: Boolean = true,
 ) {
     fun modelList(): List<String> =
         translationModels.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
@@ -145,7 +149,9 @@ class SettingsStore(context: Context) {
     }
 
     /** Back to defaults, keeping the API keys. */
-    fun reset() = update { AppSettings(apiKey = it.apiKey, claudeKey = it.claudeKey, claudeModel = it.claudeModel) }
+    fun reset() = update {
+        AppSettings(apiKey = it.apiKey, claudeKey = it.claudeKey, claudeModel = it.claudeModel, githubToken = it.githubToken)
+    }
 
     private inline fun <reified E : Enum<E>> enumPref(key: String, default: E): E =
         prefs.getString(key, null)?.let { name -> runCatching { enumValueOf<E>(name) }.getOrNull() } ?: default
@@ -155,7 +161,8 @@ class SettingsStore(context: Context) {
         return AppSettings(
             apiKey = prefs.getString("apiKey", d.apiKey) ?: d.apiKey,
             claudeKey = prefs.getString("claudeKey", d.claudeKey) ?: d.claudeKey,
-            claudeModel = enumPref("claudeModel", d.claudeModel),
+            // 3.3 made "Auto" the default (model chosen by Speed); earlier versions saved Opus for everyone.
+            claudeModel = if (prefs.getBoolean("claudeModelAuto", false)) enumPref("claudeModel", d.claudeModel) else ClaudeModel.AUTO,
             talkType = enumPref("talkType", d.talkType),
             // Before languages could be chosen, the app was Malay → English/Arabic: keep that for existing users.
             from = prefs.getString("from", null) ?: if (prefs.contains("talkType")) "ms" else d.from,
@@ -180,6 +187,9 @@ class SettingsStore(context: Context) {
             showMalay = prefs.getBoolean("showMalay", d.showMalay),
             keepScreenOn = prefs.getBoolean("keepScreenOn", d.keepScreenOn),
             autoUpdateCheck = prefs.getBoolean("autoUpdateCheck", d.autoUpdateCheck),
+            showTiming = prefs.getBoolean("showTiming", d.showTiming),
+            githubToken = prefs.getString("githubToken", d.githubToken) ?: d.githubToken,
+            autoSendReports = prefs.getBoolean("autoSendReports", d.autoSendReports),
         )
     }
 
@@ -187,6 +197,7 @@ class SettingsStore(context: Context) {
         putString("apiKey", s.apiKey)
         putString("claudeKey", s.claudeKey)
         putString("claudeModel", s.claudeModel.name)
+        putBoolean("claudeModelAuto", true)
         putString("talkType", s.talkType.name)
         putString("notes", s.notes)
         remove("language")
@@ -206,5 +217,8 @@ class SettingsStore(context: Context) {
         putBoolean("showMalay", s.showMalay)
         putBoolean("keepScreenOn", s.keepScreenOn)
         putBoolean("autoUpdateCheck", s.autoUpdateCheck)
+        putBoolean("showTiming", s.showTiming)
+        putString("githubToken", s.githubToken)
+        putBoolean("autoSendReports", s.autoSendReports)
     }
 }

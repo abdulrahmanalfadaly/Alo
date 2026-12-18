@@ -1,0 +1,184 @@
+package com.jum3a.livetranslate.diag
+
+import android.content.Context
+import android.content.Intent
+import android.util.Base64
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+
+/**
+ * Session and crash reports. They are saved on the phone first, then uploaded to a private GitHub
+ * repository with the user's own token (entered in Settings), where they can be read on the PC.
+ * Without a token they can still be shared from the phone.
+ */
+class Reports(
+    private val app: Context,
+    http: OkHttpClient,
+    private val diag: Diagnostics,
+    private val token: () -> String,
+    val repo: String,
+) {
+    sealed interface Status {
+        data object Idle : Status
+        data object Sending : Status
+        data class Sent(val count: Int, val at: Long) : Status
+        data class Failed(val message: String) : Status
+    }
+
+    private val http = http.newBuilder().build()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutex = Mutex()
+    private val _status = MutableStateFlow<Status>(Status.Idle)
+    val status: StateFlow<Status> = _status.asStateFlow()
+
+    /** The repository was checked to be private and writable with the current token. */
+    @Volatile private var checkedToken: String? = null
+
+    fun pending(): List<File> = diag.pendingDir.listFiles()?.filter { it.isFile && it.name.endsWith(".md") }?.sortedBy { it.name }.orEmpty()
+
+    fun pendingCrashes(): List<File> = pending().filter { it.name.endsWith("_crash.md") }
+
+    /** Saves a report and, if a token is set and [send] is true, uploads everything waiting. */
+    fun save(kind: String, text: String, send: Boolean): File {
+        val f = File(diag.pendingDir, "${Diagnostics.FILE_TIME.format(java.util.Date())}_$kind.md")
+        f.writeText(text)
+        diag.log("report", "saved ${f.name} (${text.length} chars)")
+        if (send) sendPending()
+        return f
+    }
+
+    fun sendPending() {
+        if (token().isBlank()) return
+        scope.launch { upload() }
+    }
+
+    suspend fun upload(): Boolean = mutex.withLock {
+        val files = pending()
+        if (files.isEmpty() || token().isBlank()) return@withLock true
+        _status.value = Status.Sending
+        var sent = 0
+        try {
+            ensureRepo(token())
+            for (f in files) {
+                put(token(), "reports/${f.name.take(7)}/${f.name}", f.readText(), "Alo report ${f.nameWithoutExtension}")
+                File(app.filesDir, "diag/sent").apply { mkdirs() }.let { dir ->
+                    f.copyTo(File(dir, f.name), overwrite = true)
+                    dir.listFiles()?.sortedBy { it.name }?.dropLast(KEEP_SENT)?.forEach { it.delete() }
+                }
+                f.delete()
+                sent++
+            }
+            diag.log("report", "uploaded $sent to $repo")
+            _status.value = Status.Sent(sent, System.currentTimeMillis())
+            true
+        } catch (e: Exception) {
+            diag.log("report", "upload failed: ${e.message}")
+            _status.value = Status.Failed(e.message ?: "Upload failed")
+            false
+        }
+    }
+
+    /** For the Test button: the token can write to the repository, and the repository is private. */
+    suspend fun test(token: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        checkedToken = null
+        ensureRepo(token)
+        true to "Works · $repo"
+    }
+
+    /** Moves a waiting report out of the queue (it was shared by hand, or dismissed); returns where it went. */
+    fun archive(file: File): File {
+        val dir = File(app.filesDir, "diag/sent").apply { mkdirs() }
+        val target = File(dir, file.name)
+        if (file.parentFile != dir) {
+            file.copyTo(target, overwrite = true)
+            file.delete()
+        }
+        dir.listFiles()?.sortedBy { it.name }?.dropLast(KEEP_SENT)?.forEach { it.delete() }
+        return target
+    }
+
+    /** A share sheet for a report, for sending it without GitHub. */
+    fun shareIntent(file: File): Intent {
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+        return Intent.createChooser(
+            Intent(Intent.ACTION_SEND).setType("text/markdown")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .putExtra(Intent.EXTRA_SUBJECT, file.name)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+            "Share report",
+        )
+    }
+
+    private fun ensureRepo(token: String) {
+        if (checkedToken == token) return
+        val json = call(Request.Builder().url("$API/repos/$repo").github(token).get().build())
+        if (!json.optBoolean("private", false)) throw IOException("$repo is public")
+        val push = json.optJSONObject("permissions")?.optBoolean("push", false) ?: false
+        if (!push) throw IOException("Token can't write to $repo")
+        checkedToken = token
+    }
+
+    private fun put(token: String, path: String, content: String, message: String) {
+        val body = JSONObject()
+            .put("message", message)
+            .put("content", Base64.encodeToString(content.toByteArray(), Base64.NO_WRAP))
+        call(
+            Request.Builder().url("$API/repos/$repo/contents/$path").github(token)
+                .put(body.toString().toRequestBody("application/json".toMediaType())).build(),
+        )
+    }
+
+    private fun call(request: Request): JSONObject {
+        http.newCall(request).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val msg = runCatching { JSONObject(text).optString("message") }.getOrNull()?.ifBlank { null }
+                throw IOException(
+                    when (resp.code) {
+                        401 -> "Token rejected"
+                        403 -> "Token can't write to $repo"
+                        404 -> "No access to $repo"
+                        422 -> "GitHub refused the file${msg?.let { ": $it" } ?: ""}"
+                        else -> "GitHub: ${msg ?: "HTTP ${resp.code}"}"
+                    },
+                )
+            }
+            return runCatching { JSONObject(text) }.getOrDefault(JSONObject())
+        }
+    }
+
+    private fun Request.Builder.github(token: String) = apply {
+        header("Authorization", "Bearer $token")
+        header("Accept", "application/vnd.github+json")
+        header("X-GitHub-Api-Version", "2022-11-28")
+    }
+
+    companion object {
+        private const val API = "https://api.github.com"
+        private const val KEEP_SENT = 30
+
+        /** GitHub's form for a fine-grained token, filled in: write access to repository contents, no expiry. */
+        fun tokenUrl(repo: String): String {
+            val owner = repo.substringBefore('/')
+            return "https://github.com/settings/personal-access-tokens/new" +
+                "?name=Alo+reports&description=Upload+Alo+reports+to+${repo.replace("/", "%2F")}" +
+                "&target_name=$owner&expires_in=none&contents=write"
+        }
+    }
+}

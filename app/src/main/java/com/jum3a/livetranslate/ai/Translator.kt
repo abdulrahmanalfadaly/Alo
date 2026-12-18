@@ -1,5 +1,6 @@
 package com.jum3a.livetranslate.ai
 
+import com.jum3a.livetranslate.usage.CallUsage
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,6 +28,9 @@ class Translator(
 ) {
     /** Use Claude for this request (the user's own key and chosen model). */
     data class ClaudeChoice(val apiKey: String, val model: String)
+
+    /** Called after every successful AI request (translations and summaries), for the usage meter. */
+    @Volatile var onUsage: ((CallUsage) -> Unit)? = null
 
     /** Why Claude isn't being used right now (shown to the user), or null when all is well. */
     @Volatile
@@ -82,6 +86,8 @@ class Translator(
         val revised2: String? = null,
         /** Claude held the whole piece back (in [carry]) to translate it with the rest of the thought. */
         val waiting: Boolean = false,
+        /** The request that produced this result: model, tokens, cost, time. */
+        val usage: CallUsage? = null,
     ) {
         val isEmpty: Boolean get() = text.isNullOrBlank() && text2.isNullOrBlank()
         val revisesPrevious: Boolean get() = !revised.isNullOrBlank() || !revised2.isNullOrBlank()
@@ -124,8 +130,10 @@ class Translator(
                 // A retry of an older line is translated on its own: the line before it isn't "previous".
                 revise = !req.finish,
                 mode = req.mode,
+                notes = req.summary,
             )
             claudeProblem = null
+            result.usage?.let { onUsage?.invoke(it) }
             result
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -133,32 +141,33 @@ class Translator(
             when (e.kind) {
                 ClaudeException.Kind.AUTH -> {
                     claudeRejected = id
-                    claudeProblem = "Claude key rejected. Translating with Groq."
+                    claudeProblem = "Claude key rejected · using Groq"
                 }
                 ClaudeException.Kind.MODEL -> {
                     claudeRejected = id
-                    claudeProblem = "This Claude model isn't available on your key. Translating with Groq."
+                    claudeProblem = "Claude model unavailable · using Groq"
                 }
                 ClaudeException.Kind.RATE_LIMIT -> {
                     claudeCoolUntil = System.currentTimeMillis() + 60_000
-                    claudeProblem = "Claude limit reached. Using Groq for a minute."
+                    claudeProblem = "Claude limit · using Groq for a minute"
                 }
                 ClaudeException.Kind.REFUSED -> Unit // just this passage goes to Groq
                 else -> {
                     claudeCoolUntil = System.currentTimeMillis() + 15_000
-                    claudeProblem = "${e.message}. Using Groq for now."
+                    claudeProblem = "${e.message} · using Groq"
                 }
             }
             null
         } catch (e: Exception) {
             claudeCoolUntil = System.currentTimeMillis() + 15_000
-            claudeProblem = "Claude error. Using Groq for now."
+            claudeProblem = "Claude error · using Groq"
             null
         }
     }
 
     /**
-     * Updates the running summary of the talk from the latest lines. Best effort: returns null if
+     * Updates the running summary of the talk from the given lines. With a Claude key, Claude Haiku
+     * writes it; otherwise (or if that fails) the small Groq models do. Best effort: returns null if
      * no model is available, and the interpretation simply continues with the old summary.
      */
     suspend fun summarize(
@@ -167,31 +176,53 @@ class Translator(
         setting: String,
         current: String,
         recent: List<Turn>,
+        claudeChoice: ClaudeChoice? = null,
     ): String? {
         if (recent.isEmpty()) return null
+        val perLine = if (recent.size > 10) 220 else 400
         val user = buildString {
             appendLine("SETTING: ${setting.ifBlank { "(general)" }}")
             appendLine("CURRENT NOTES: ${current.ifBlank { "(none yet)" }}")
             appendLine("LATEST INTERPRETED LINES (oldest first):")
             recent.forEachIndexed { i, t ->
-                appendLine("${i + 1}. Said: ${t.source.take(400)}")
-                t.text?.let { appendLine("   Translation: ${it.take(400)}") }
-                t.text2?.let { appendLine("   Second translation: ${it.take(400)}") }
+                appendLine("${i + 1}. Said: ${t.source.take(perLine)}")
+                t.text?.let { appendLine("   Translation: ${it.take(perLine)}") }
+                t.text2?.let { appendLine("   Second translation: ${it.take(perLine)}") }
             }
             appendLine()
             appendLine(
-                "Write the updated notes in English, at most 70 words, as four short lines:\n" +
+                "Write the updated notes in English, at most 100 words, as four short lines:\n" +
                     "Topic: …\nPoints so far: …\nNames: …\nTerms: original term → translation used\n" +
                     "Keep what is still relevant, drop what isn't. No commentary.",
             )
         }
+        val api = claude
+        if (api != null && claudeChoice != null && claudeChoice.apiKey.isNotBlank()) {
+            val started = System.currentTimeMillis()
+            val viaClaude = runCatching {
+                val reply = api.complete(claudeChoice.apiKey, SUMMARY_CLAUDE_MODEL, SUMMARY_SYSTEM, emptyList(), user, "low", 20_000)
+                onUsage?.invoke(ClaudeInterpreter.usageOf(reply, SUMMARY_CLAUDE_MODEL, System.currentTimeMillis() - started))
+                reply.text.trim()
+            }.getOrNull()
+            if (!viaClaude.isNullOrBlank()) return viaClaude.take(900)
+        }
         return runCatching {
             withModels(models, rounds = 1) { model ->
-                backend.chat(apiKey, model, SUMMARY_SYSTEM, user, temperature = 0.1, maxTokens = 600).trim()
-                    .takeIf { it.isNotBlank() } ?: throw IOException("empty summary")
+                val started = System.currentTimeMillis()
+                val reply = backend.chatWithUsage(apiKey, model, SUMMARY_SYSTEM, user, temperature = 0.1, maxTokens = 700)
+                onUsage?.invoke(groqUsage(model, reply, System.currentTimeMillis() - started))
+                reply.text.trim().takeIf { it.isNotBlank() } ?: throw IOException("empty summary")
             }
-        }.getOrNull()?.take(700)
+        }.getOrNull()?.take(900)
     }
+
+    private fun groqUsage(model: String, reply: ChatReply, ms: Long) = CallUsage(
+        model = model,
+        inputTokens = reply.inputTokens - reply.cachedTokens,
+        outputTokens = reply.outputTokens,
+        cacheReadTokens = reply.cachedTokens,
+        ms = ms,
+    )
 
     // ------------------------------------------------------------------------ model handling
 
@@ -240,8 +271,9 @@ class Translator(
             FORMAT_JSON -> JSONObject().put("type", "json_object")
             else -> null
         }
-        val raw = try {
-            backend.chat(
+        val started = System.currentTimeMillis()
+        val reply = try {
+            backend.chatWithUsage(
                 apiKey, model, SYSTEM_PROMPT, userPrompt(req, level != FORMAT_PLAIN),
                 temperature = 0.2,
                 maxTokens = if (req.two) 2200 else 1600,
@@ -257,7 +289,9 @@ class Translator(
             }
             throw e
         }
-        return parse(raw, req, model)
+        val usage = groqUsage(model, reply, System.currentTimeMillis() - started)
+        onUsage?.invoke(usage)
+        return parse(reply.text, req, model).copy(usage = usage)
     }
 
     private fun isFormatError(e: GroqException): Boolean {
@@ -381,6 +415,9 @@ class Translator(
         private const val FORMAT_PLAIN = 0
         private const val FORMAT_JSON = 1
         private const val FORMAT_SCHEMA = 2
+
+        /** Claude writes the summary with its smallest model: it is cheap and the notes are short. */
+        const val SUMMARY_CLAUDE_MODEL = "claude-haiku-5-5"
 
         private const val SUMMARY_SYSTEM =
             "You keep brief running notes about a talk that is being interpreted live, " +

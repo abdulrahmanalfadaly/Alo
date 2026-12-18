@@ -1,5 +1,8 @@
 package com.jum3a.livetranslate.ai
 
+import com.jum3a.livetranslate.usage.CallUsage
+import com.jum3a.livetranslate.usage.Prices
+
 /**
  * Claude as a live interpreter, kept deliberately simple: a few lines of instruction, the whole
  * talk so far (what was said, with Claude's own earlier translations) and the new few seconds of
@@ -17,11 +20,11 @@ package com.jum3a.livetranslate.ai
  */
 class ClaudeInterpreter(private val api: ClaudeBackend) {
 
-    /** How the translation is paced (the Speed setting), and how hard Claude thinks. */
-    enum class Mode(val effort: String) {
-        FAST("low"),
-        BALANCED("low"),
-        ACCURATE("high"),
+    /** How the translation is paced (the Speed setting), how hard Claude thinks and how long it may take. */
+    enum class Mode(val effort: String, val timeoutMs: Long) {
+        FAST("low", 12_000),
+        BALANCED("low", 25_000),
+        ACCURATE("high", 60_000),
     }
 
     /** Optional: called with each reply, for measuring cost in tests. */
@@ -31,6 +34,7 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
      * [context]: the mode's description and the listener's notes (may be empty).
      * [from]: the spoken language's name, or "" to detect it. [targets]: one or two language names.
      * [revise]: the last line of [history] is the previous piece, which Claude may rewrite.
+     * [notes]: a summary of the part of the talk that no longer fits in [history] (may be empty).
      * In [Mode.ACCURATE], Claude may hold back a piece that stops mid-thought (only when nothing is
      * held back already): the result is then [Translator.Result.waiting], with the speech in its carry.
      */
@@ -45,17 +49,22 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
         speech: String,
         revise: Boolean,
         mode: Mode = Mode.BALANCED,
+        notes: String = "",
     ): Translator.Result {
         val newSpeech = listOf(carry, speech).filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
         val previous = if (revise) history.lastOrNull() else null
         val earlier = if (previous != null) history.dropLast(1) else history
         val canWait = mode == Mode.ACCURATE && revise && carry.isBlank()
+        val started = System.currentTimeMillis()
         val reply = api.complete(
             apiKey, model, system(context, from, mode), talkBlocks(earlier, targets),
-            request(previous, newSpeech, targets, earlier.isEmpty() && previous == null, mode, canWait), mode.effort,
+            request(previous, newSpeech, targets, earlier.isEmpty() && previous == null, mode, canWait, notes),
+            mode.effort,
+            mode.timeoutMs,
         )
         onReply?.invoke(reply)
         return parse(reply.text, newSpeech, targets, previous != null, model, canWait)
+            .copy(usage = usageOf(reply, model, System.currentTimeMillis() - started))
     }
 
     internal fun system(context: String, from: String, mode: Mode = Mode.BALANCED) = buildString {
@@ -79,7 +88,7 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
      */
     internal fun talkBlocks(history: List<Translator.Turn>, targets: List<String>): List<String> {
         if (history.isEmpty()) return emptyList()
-        val start = ((history.size - 1) / WINDOW_STEP - 1).coerceAtLeast(0) * WINDOW_STEP
+        val start = windowStart(history.size)
         return history.subList(start, history.size).chunked(BLOCK).mapIndexed { i, lines ->
             buildString {
                 if (i == 0) appendLine("The talk so far, with your translation:").appendLine()
@@ -102,8 +111,10 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
         start: Boolean,
         mode: Mode = Mode.BALANCED,
         canWait: Boolean = false,
+        notes: String = "",
     ) = buildString {
         if (start) appendLine("The talk has just started.").appendLine()
+        if (notes.isNotBlank()) appendLine("Notes on the earlier part of the talk: ${notes.trim()}").appendLine()
         val two = targets.size > 1
         if (previous != null) {
             appendLine("Previous piece:")
@@ -179,6 +190,22 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
     companion object {
         /** The talk-so-far window covers 40–80 lines (roughly 7–14 minutes) and moves 40 lines at a time. */
         const val WINDOW_STEP = 40
+
+        /** Index of the first of [size] lines still sent to Claude; earlier lines are only in the notes. */
+        fun windowStart(size: Int): Int = if (size <= 0) 0 else ((size - 1) / WINDOW_STEP - 1).coerceAtLeast(0) * WINDOW_STEP
+
+        fun usageOf(reply: ClaudeBackend.Reply, requested: String, ms: Long): CallUsage {
+            val model = reply.model ?: requested
+            return CallUsage(
+                model = model,
+                inputTokens = reply.inputTokens,
+                outputTokens = reply.outputTokens,
+                cacheReadTokens = reply.cacheReadTokens,
+                cacheWriteTokens = reply.cacheWriteTokens,
+                costUsd = Prices.claudeCost(model, reply.inputTokens, reply.cacheWriteTokens, reply.cacheReadTokens, reply.outputTokens),
+                ms = ms,
+            )
+        }
         /** Lines per cached block of the talk so far. */
         const val BLOCK = 10
         private val TAG = Regex("</?(new|new2|previous|previous2)>")

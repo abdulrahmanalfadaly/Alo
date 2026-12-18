@@ -10,25 +10,38 @@ Live speech translation for Android: point the phone at a speaker and follow alo
   to 16 kHz) when it doesn't; switches mode by itself if one gives no sound; uses a plugged-in USB mic
   automatically; warns when the sound distorts or another app takes the mic.
   *Find the best microphone* compares every mode on your phone during the talk and keeps the clearest.
-- **Accurate Malay recognition:** OpenAI Whisper large-v3 via Groq's free API (falling back to
-  large-v3-turbo when the free limit is hit), with a vocabulary hint for the type of talk and the
-  previous sentence as context, plus a filter for Whisper's typical silence "hallucinations".
-- **Interprets like a person, into English, Arabic or both:** an LLM (GPT-OSS 120B on Groq, with
-  automatic fallback to other free models) first repairs the speech-recognition errors, then
-  translates only complete sentences, holding back a sentence that is cut off mid-way until its end
-  arrives. It sees the last few lines and a running summary of the talk (topic, names, terms), so
-  references and terminology stay consistent.
-- Works with the screen off (foreground service), keeps the screen on if you prefer, saves every
-  transcript on the phone, and can share it as text.
+- **Any language to any language:** OpenAI Whisper large-v3 via Groq's free API recognises the
+  speech (falling back to large-v3-turbo at the free limit), with a vocabulary hint and the previous
+  sentence as context, and a filter for Whisper's silence "hallucinations" in many languages. Audio is
+  sent compressed (AAC), about 8× smaller than WAV.
+- **Interprets like a person, into one or two languages:** with your own Claude key, Claude reads the
+  talk so far and translates each new piece, fixing recognition errors and its own last line as the
+  sentence goes on (*Auto* picks Haiku, Sonnet or Opus to match the Speed setting). Without one, free
+  Groq models translate with the last few lines and a running summary of the talk as context.
+- **Timing and cost on every line:** how long recognition and translation took, which model
+  translated it, and what it cost. *Settings → Usage* adds it up for the session, day, month and all
+  time, with the Groq limits you have left.
+- **History:** every talk is saved on the phone as it goes, comes back if the app is closed, and can be
+  read again, shared or deleted from *History*.
+- **Reports:** after each session (and after a crash) the app can upload a report with timings,
+  settings and the event log to a private GitHub repository you choose, or share it from the phone.
+- Works with the screen off (foreground service, restarted if Android closes it) and keeps the screen
+  on if you prefer.
 - **Updates itself from GitHub**: every push to `main` builds a signed APK and publishes it as a
-  release. The app shows *Update available → Update → Install*.
+  release. The app shows *Version X available → Update → Install*.
 
 ## One-time setup on the phone
 
 1. Install the APK (allow "Install unknown apps" for your browser/file manager when asked).
-2. Open the app → **Settings** → **Get a free key** → sign in at console.groq.com → *API Keys* →
-   *Create API Key* → paste it into the app → **Test key**.
-3. Back on the main screen, tap **Start translating** and allow microphone + notifications.
+2. Open the app → **Settings → Groq → Get a key** → sign in at console.groq.com → *API Keys* →
+   *Create API Key* → paste it into the app → **Test**.
+3. Optional: **Settings → Claude** for better translations (your own key from console.anthropic.com;
+   it is billed by Anthropic, and *Settings → Usage* shows the cost).
+4. Optional: **Settings → Reports → GitHub** to upload session and crash reports. **Get a key** opens
+   GitHub's token form already filled in; choose only the private reports repository under
+   *Repository access*, then *Generate token* and paste it. The app refuses to upload to a public
+   repository.
+5. Back on the main screen, tap the microphone and allow microphone + notifications.
 
 Tips for a lecture hall or any room with a speaker:
 - Point the bottom of the phone (where the mic is) toward the nearest loudspeaker and keep it uncovered.
@@ -49,7 +62,7 @@ Check your own key's limits at console.groq.com → Settings → Limits.
 ## Development loop
 
 ```
-edit code → raise appVersion → git push → GitHub Actions builds "Version 2.x" → phone: Update → Install
+edit code → raise appVersion → git push → GitHub Actions builds "Version 3.x" → phone: Update → Install
 ```
 
 - Workflow: `.github/workflows/release.yml`.
@@ -57,7 +70,7 @@ edit code → raise appVersion → git push → GitHub Actions builds "Version 2
   a laptop busy for several minutes. It reads the signing key from `keystore.properties` in the
   project or from `%USERPROFILE%\Jum3a-signing-key`.
 
-- Version people see: `appVersion` in `gradle.properties` (2.3 for new features, 2.2.1 for fixes).
+- Version people see: `appVersion` in `gradle.properties` (3.4 for new features, 3.3.1 for fixes).
   If that version was already released, .1, .2… is added so two releases never share a name.
 - Build number = highest released build + 1. It is hidden: it is the Android versionCode (newer
   builds always install over older ones) and ends the release tag (`v2.2-build11`), which
@@ -69,8 +82,9 @@ edit code → raise appVersion → git push → GitHub Actions builds "Version 2
 - Local build: `./gradlew assembleRelease` (uses Android Studio's bundled JDK as `JAVA_HOME`).
   Because this folder is in OneDrive, which locks files mid-build, build output goes to
   `~/.gradle-builds/Jum3aTranslate/` instead of `app/build/`.
-- Run `./gradlew testDebugUnitTest` before pushing: GitHub only builds the release (faster), it
-  doesn't run the tests.
+- Run `./gradlew testDebugUnitTest` before pushing. GitHub also runs the tests and renders the
+  screens on every push (`.github/workflows/tests.yml`), comparing them with the previous run; that
+  never holds up a release.
 
 ## Code map
 
@@ -81,10 +95,17 @@ edit code → raise appVersion → git push → GitHub Actions builds "Version 2
 | `audio/MicTest.kt` | "Find the best microphone": compares each mode's clarity |
 | `audio/Segmenter.kt` | Self-tuning voice detection; cuts speech into chunks at natural pauses |
 | `audio/AudioUtil.kt` | Loudness normalisation with soft limiter, WAV encoding |
-| `ai/GroqClient.kt` | Groq API: Whisper transcription, chat completions, model list |
-| `ai/AsrFilter.kt` | Drops silence hallucinations ("Terima kasih kerana menonton", …) |
-| `ai/Translator.kt` | Interpreter: ASR repair, sentence hold-back, context + running summary, EN/AR, model fallback |
-| `session/Engine.kt` | Pipeline: mic → chunks → transcription queue → translation queue → UI; mic recovery and hints |
+| `audio/AacEncoder.kt` | Compresses speech to AAC (.m4a) for upload |
+| `ai/GroqClient.kt` | Groq API: Whisper transcription, chat completions with token counts, rate-limit headers |
+| `ai/ClaudeClient.kt` / `ai/ClaudeInterpreter.kt` | Claude API with prompt caching; the interpreter prompt and its parsing |
+| `ai/AsrFilter.kt` | Drops silence hallucinations ("Thanks for watching", "ترجمة نانسي قنقر", …) |
+| `ai/Translator.kt` | Claude first, Groq fallback; sentence hold-back, context + running summary, model fallback |
+| `session/Engine.kt` | Pipeline: mic → chunks → recognition queue → translation queue → UI; timing, saving, reports |
+| `session/Recognizer.kt` | Whisper with model fallback, AAC with WAV fallback |
+| `session/TranscriptStore.kt` | Saves each talk as JSON in the app's files; History reads it |
+| `session/SessionReport.kt` | The Markdown report of a session |
 | `session/TranslateService.kt` | Foreground service so it keeps listening with the screen off |
-| `update/UpdateManager.kt` | Checks GitHub releases, downloads and installs updates |
+| `usage/Usage.kt` | Prices, per-call usage, session/day/month/all-time totals |
+| `diag/` | Event log, crash capture, report upload to GitHub |
+| `update/UpdateManager.kt` | Checks GitHub releases (cached, with ETag), downloads and installs updates |
 | `ui/` | Jetpack Compose screens |

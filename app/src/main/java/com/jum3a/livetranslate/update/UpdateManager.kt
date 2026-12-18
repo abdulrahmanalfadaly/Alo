@@ -40,12 +40,19 @@ sealed interface UpdateState {
  * hands it to Android's installer.
  */
 class UpdateManager(private val app: Context, private val http: OkHttpClient) {
+    private companion object {
+        const val AUTO_CHECK_EVERY_MS = 60 * 60 * 1000L
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
     val currentBuild: Int = BuildConfig.VERSION_CODE
     val repo: String = BuildConfig.UPDATE_REPO
+
+    /** The last answer from GitHub, so a launch soon after the last check doesn't ask again. */
+    private val cache = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
 
     fun check(userInitiated: Boolean) {
         val s = _state.value
@@ -54,7 +61,7 @@ class UpdateManager(private val app: Context, private val http: OkHttpClient) {
             _state.value = UpdateState.Checking
             _state.value = try {
                 cleanupOldDownloads()
-                val latest = fetchLatest()
+                val latest = fetchLatest(force = userInitiated)
                 when {
                     latest != null && latest.build > currentBuild -> UpdateState.Available(latest)
                     userInitiated -> UpdateState.UpToDate(currentBuild)
@@ -132,16 +139,37 @@ class UpdateManager(private val app: Context, private val http: OkHttpClient) {
         return true
     }
 
-    private fun fetchLatest(): Release? {
+    /**
+     * The newest release. Automatic checks within an hour of the last one use the saved answer;
+     * otherwise GitHub is asked with the saved ETag, and an unchanged answer doesn't count
+     * against its hourly limit.
+     */
+    private fun fetchLatest(force: Boolean): Release? {
+        val now = System.currentTimeMillis()
+        val cached = cache.getString("body", null)
+        if (!force && cached != null && now - cache.getLong("at", 0) < AUTO_CHECK_EVERY_MS) return parse(cached)
         val request = Request.Builder()
             .url("https://api.github.com/repos/$repo/releases/latest")
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
+            .apply { if (cached != null) cache.getString("etag", null)?.let { header("If-None-Match", it) } }
             .build()
         http.newCall(request).execute().use { resp ->
+            if (resp.code == 304 && cached != null) {
+                cache.edit().putLong("at", now).apply()
+                return parse(cached)
+            }
             if (resp.code == 404) return null // no releases yet
             if (!resp.isSuccessful) throw IOException("GitHub returned HTTP ${resp.code}")
-            val json = JSONObject(resp.body?.string().orEmpty())
+            val body = resp.body?.string().orEmpty()
+            cache.edit().putString("body", body).putString("etag", resp.header("ETag")).putLong("at", now).apply()
+            return parse(body)
+        }
+    }
+
+    private fun parse(body: String): Release? {
+        run {
+            val json = JSONObject(body)
             val tag = json.optString("tag_name")
             val build = Regex("(\\d+)$").find(tag)?.value?.toIntOrNull() ?: return null
             val assets = json.optJSONArray("assets") ?: return null

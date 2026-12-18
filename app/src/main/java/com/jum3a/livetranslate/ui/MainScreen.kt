@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -72,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,6 +111,8 @@ import com.jum3a.livetranslate.session.Entry
 import com.jum3a.livetranslate.session.EntryStatus
 import com.jum3a.livetranslate.session.Meter
 import com.jum3a.livetranslate.session.TranslateService
+import com.jum3a.livetranslate.usage.UsageMeter
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.jum3a.livetranslate.settings.AppSettings
 import com.jum3a.livetranslate.update.Release
 import com.jum3a.livetranslate.update.UpdateState
@@ -127,16 +132,35 @@ class HomeActions(
     val onUpdate: (Release) -> Unit = {},
     val onInstall: () -> Unit = {},
     val onDismissUpdate: () -> Unit = {},
+    val onOpenHistory: () -> Unit = {},
+    val onAllowMic: () -> Unit = {},
+    val onSendReport: () -> Unit = {},
+    val onShareCrash: () -> Unit = {},
+    val onDismissCrash: () -> Unit = {},
 )
 
 @Composable
-fun MainScreen(onOpenSettings: () -> Unit) {
+fun MainScreen(onOpenSettings: () -> Unit, onOpenHistory: () -> Unit = {}) {
     val context = LocalContext.current
+    val activity = context as? android.app.Activity
     val engine = Graph.engine
     val state by engine.state.collectAsStateWithLifecycle()
     val meter by engine.meter.collectAsStateWithLifecycle()
     val settings by Graph.settings.state.collectAsStateWithLifecycle()
     val update by Graph.updates.state.collectAsStateWithLifecycle()
+    val session by Graph.usage.session.collectAsStateWithLifecycle()
+
+    // The microphone was refused: a banner offers to ask again (or open the app's settings),
+    // and it goes away by itself once the permission is given.
+    var micDenied by rememberSaveable { mutableStateOf(false) }
+    // A crash report from last time that can't be uploaded (no GitHub token): offer to share it.
+    var crash by remember { mutableStateOf<java.io.File?>(null) }
+    LifecycleResumeEffect(Unit) {
+        if (hasPermission(context, Manifest.permission.RECORD_AUDIO)) micDenied = false
+        val s = Graph.settings.value
+        crash = if (s.githubToken.isBlank() || !s.autoSendReports) Graph.reports.pendingCrashes().lastOrNull() else null
+        onPauseOrDispose { }
+    }
 
     val view = LocalView.current
     DisposableEffect(state.running, settings.keepScreenOn) {
@@ -148,9 +172,24 @@ fun MainScreen(onOpenSettings: () -> Unit) {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         if (hasPermission(context, Manifest.permission.RECORD_AUDIO)) {
+            micDenied = false
             TranslateService.start(context)
         } else {
-            Toast.makeText(context, "Microphone permission needed", Toast.LENGTH_LONG).show()
+            micDenied = true
+        }
+    }
+
+    val onAllowMic: () -> Unit = {
+        val canAsk = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
+        if (canAsk) {
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+        } else {
+            // Android won't ask again: the switch is in the app's settings page.
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
+                )
+            }
         }
     }
 
@@ -183,13 +222,44 @@ fun MainScreen(onOpenSettings: () -> Unit) {
             onUpdate = { Graph.updates.download(it) },
             onInstall = { Graph.updates.install(context) },
             onDismissUpdate = Graph.updates::dismiss,
+            onOpenHistory = onOpenHistory,
+            onAllowMic = onAllowMic,
+            onSendReport = {
+                val token = Graph.settings.value.githubToken
+                val file = Graph.reports.save("report", engine.report(), send = token.isNotBlank())
+                if (token.isBlank()) {
+                    runCatching { context.startActivity(Graph.reports.shareIntent(file)) }
+                } else {
+                    Toast.makeText(context, "Sending report", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onShareCrash = {
+                crash?.let { f -> runCatching { context.startActivity(Graph.reports.shareIntent(Graph.reports.archive(f))) } }
+                crash = null
+            },
+            onDismissCrash = {
+                crash?.let { Graph.reports.archive(it) }
+                crash = null
+            },
         ),
+        micDenied = micDenied,
+        crashReport = crash != null,
+        sessionCost = session.cost,
     )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeContent(state: EngineState, meter: Meter, settings: AppSettings, update: UpdateState, actions: HomeActions) {
+fun HomeContent(
+    state: EngineState,
+    meter: Meter,
+    settings: AppSettings,
+    update: UpdateState,
+    actions: HomeActions,
+    micDenied: Boolean = false,
+    crashReport: Boolean = false,
+    sessionCost: Double = 0.0,
+) {
     var confirmClear by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
 
@@ -204,17 +274,22 @@ fun HomeContent(state: EngineState, meter: Meter, settings: AppSettings, update:
                         IconButton(onClick = actions.onOpenSettings) {
                             Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
                         }
-                        if (state.entries.isNotEmpty()) {
-                            Box {
-                                IconButton(onClick = { menu = true }) {
-                                    Icon(painterResource(R.drawable.ic_more), contentDescription = "More")
-                                }
-                                DropdownMenu(
-                                    expanded = menu,
-                                    onDismissRequest = { menu = false },
-                                    shape = RoundedCornerShape(16.dp),
-                                    containerColor = SheetColor,
-                                ) {
+                        Box {
+                            IconButton(onClick = { menu = true }) {
+                                Icon(painterResource(R.drawable.ic_more), contentDescription = "More")
+                            }
+                            DropdownMenu(
+                                expanded = menu,
+                                onDismissRequest = { menu = false },
+                                shape = RoundedCornerShape(16.dp),
+                                containerColor = SheetColor,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("History") },
+                                    leadingIcon = { Icon(painterResource(R.drawable.ic_history), contentDescription = null) },
+                                    onClick = { menu = false; actions.onOpenHistory() },
+                                )
+                                if (state.entries.isNotEmpty()) {
                                     DropdownMenuItem(
                                         text = { Text("Share") },
                                         leadingIcon = { Icon(painterResource(R.drawable.ic_share), contentDescription = null) },
@@ -226,6 +301,11 @@ fun HomeContent(state: EngineState, meter: Meter, settings: AppSettings, update:
                                         onClick = { menu = false; confirmClear = true },
                                     )
                                 }
+                                DropdownMenuItem(
+                                    text = { Text("Send report") },
+                                    leadingIcon = { Icon(painterResource(R.drawable.ic_report), contentDescription = null) },
+                                    onClick = { menu = false; actions.onSendReport() },
+                                )
                             }
                         }
                     },
@@ -235,10 +315,10 @@ fun HomeContent(state: EngineState, meter: Meter, settings: AppSettings, update:
                     ),
                 )
             },
-            bottomBar = { Dock(state, meter, actions) },
+            bottomBar = { Dock(state, meter, actions, sessionCost.takeIf { settings.showTiming && it > 0 }) },
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
-                Banners(state, settings, update, actions)
+                Banners(state, settings, update, actions, micDenied, crashReport)
                 Transcript(state, settings, actions.onRetry, Modifier.weight(1f))
             }
         }
@@ -356,6 +436,11 @@ private fun EntryItem(e: Entry, settings: AppSettings, onRetry: (Long) -> Unit) 
                 )
             }
         }
+        if (settings.showTiming && e.status == EntryStatus.DONE) {
+            timingLabel(e)?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant.copy(alpha = 0.5f))
+            }
+        }
         Spacer(Modifier.height(6.dp))
         e.text?.let { TranslationText(it, targets.first().rtl, scale) }
         e.text2?.let {
@@ -401,6 +486,18 @@ private fun EntryItem(e: Entry, settings: AppSettings, onRetry: (Long) -> Unit) 
             }
         }
     }
+}
+
+/** "3.8s · ASR 1.2s · Sonnet 2.4s · $0.0021": from the end of the speech to the translation, and each step. */
+internal fun timingLabel(e: Entry): String? {
+    val t = e.timing ?: return null
+    fun sec(ms: Long) = String.format(Locale.US, "%.1fs", ms / 1000.0)
+    return buildList {
+        t.totalMs?.let { add(sec(it)) }
+        t.asrMs?.let { add("ASR ${sec(it)}") }
+        t.mtMs?.let { add("${UsageMeter.shortModel(t.mtModel).ifBlank { "AI" }} ${sec(it)}") }
+        if (t.costUsd > 0) add(UsageMeter.money(t.costUsd))
+    }.takeIf { it.isNotEmpty() }?.joinToString("  ·  ")
 }
 
 private fun lerpColor(a: Color, b: Color, t: Float) = androidx.compose.ui.graphics.lerp(a, b, t.coerceIn(0f, 1f))
@@ -456,7 +553,7 @@ private val NOTE = Regex("\\[[^\\]\n]*]")
 // ---------------------------------------------------------------------------- dock
 
 @Composable
-private fun Dock(state: EngineState, meter: Meter, actions: HomeActions) {
+private fun Dock(state: EngineState, meter: Meter, actions: HomeActions, cost: Double?) {
     val colors = MaterialTheme.colorScheme
     Surface(
         color = SheetColor,
@@ -487,7 +584,7 @@ private fun Dock(state: EngineState, meter: Meter, actions: HomeActions) {
                 transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
                 label = "dockTop",
             ) { running ->
-                if (running) LiveStatus(state, meter) else LanguageSelector(enabled = true)
+                if (running) LiveStatus(state, meter, cost) else LanguageSelector(enabled = true)
             }
             Spacer(Modifier.height(16.dp))
             MicButton(state.running, meter, actions.onStartStop)
@@ -496,7 +593,7 @@ private fun Dock(state: EngineState, meter: Meter, actions: HomeActions) {
 }
 
 @Composable
-private fun LiveStatus(state: EngineState, meter: Meter) {
+private fun LiveStatus(state: EngineState, meter: Meter, cost: Double?) {
     val colors = MaterialTheme.colorScheme
     val hearing = meter.capturingMs > 0
     val pending = state.entries.count {
@@ -518,6 +615,9 @@ private fun LiveStatus(state: EngineState, meter: Meter) {
             )
             if (pending > 0) {
                 Text("  ·  $pending in progress", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            cost?.let {
+                Text("  ·  ${UsageMeter.money(it)}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -627,8 +727,26 @@ private fun MicButton(running: Boolean, meter: Meter, onClick: () -> Unit) {
 // ---------------------------------------------------------------------------- banners
 
 @Composable
-private fun Banners(state: EngineState, settings: AppSettings, update: UpdateState, actions: HomeActions) {
+private fun Banners(
+    state: EngineState,
+    settings: AppSettings,
+    update: UpdateState,
+    actions: HomeActions,
+    micDenied: Boolean,
+    crashReport: Boolean,
+) {
     Column(Modifier.padding(horizontal = 16.dp)) {
+        if (micDenied) {
+            Banner("Microphone off", error = true) {
+                TextButton(onClick = actions.onAllowMic) { Text("Allow", fontWeight = FontWeight.SemiBold) }
+            }
+        }
+        if (crashReport) {
+            Banner("Alo closed unexpectedly") {
+                TextButton(onClick = actions.onDismissCrash) { Text("Dismiss", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                TextButton(onClick = actions.onShareCrash) { Text("Send", fontWeight = FontWeight.SemiBold) }
+            }
+        }
         when (update) {
             is UpdateState.Available -> Banner("Version ${update.release.version} available") {
                 TextButton(onClick = actions.onDismissUpdate) { Text("Later", color = MaterialTheme.colorScheme.onSurfaceVariant) }

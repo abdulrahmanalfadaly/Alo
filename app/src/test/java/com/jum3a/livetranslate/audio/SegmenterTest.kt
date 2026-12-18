@@ -138,7 +138,8 @@ class SegmenterTest {
     fun `whisper silence hallucinations are dropped`() {
         fun r(vararg texts: String) = AsrResult(texts.joinToString(" "), texts.map { AsrSegment(it, 0.1, -0.3, 1.2) }, "ms")
         assertEquals("", AsrFilter.clean(r("Terima kasih kerana menonton."), null))
-        assertEquals("", AsrFilter.clean(r(" Terima kasih."), null))
+        // A lone "thank you" is real speech when Whisper is sure of it; it is dropped only on near-silence.
+        assertEquals("Terima kasih.", AsrFilter.clean(r(" Terima kasih."), null))
         assertEquals(
             "Marilah kita bertakwa kepada Allah.",
             AsrFilter.clean(r("Marilah kita bertakwa kepada Allah.", "Sila langgan!"), null),

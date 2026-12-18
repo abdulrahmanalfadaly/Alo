@@ -43,15 +43,21 @@ class TranslateService : Service() {
             shutdown()
             return START_NOT_STICKY
         }
+        // No intent: Android closed the app while it was listening and is starting the service again.
+        val restarted = intent == null
+        if (restarted) Graph.diag.log("service", "restarted by Android")
 
         try {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
-                buildNotification("Listening for speech…"),
+                buildNotification("Listening…"),
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0,
             )
         } catch (e: Exception) {
+            // Android doesn't let the microphone start again from the background.
+            Graph.diag.log("service", "can't listen: ${e.javaClass.simpleName}: ${e.message}")
+            if (restarted) notifyStopped(this, "Tap to continue")
             shutdown()
             return START_NOT_STICKY
         }
@@ -63,15 +69,21 @@ class TranslateService : Service() {
         }
 
         if (!Graph.engine.start()) {
+            if (restarted) notifyStopped(this, Graph.engine.state.value.error ?: "Tap to continue")
             shutdown()
             return START_NOT_STICKY
         }
+        getSystemService(NotificationManager::class.java).cancel(STOPPED_ID)
 
         if (observer == null) {
             observer = scope.launch {
                 launch {
                     Graph.engine.state.map { it.running }.distinctUntilChanged().collect { running ->
-                        if (!running) shutdown()
+                        if (!running) {
+                            // Stopped by a problem, not by the user: say so even if the app isn't open.
+                            Graph.engine.state.value.error?.let { notifyStopped(this@TranslateService, it) }
+                            shutdown()
+                        }
                     }
                 }
                 Graph.engine.state
@@ -85,7 +97,8 @@ class TranslateService : Service() {
                     }
             }
         }
-        return START_NOT_STICKY
+        // If Android has to close the app while listening, it starts the service again.
+        return START_STICKY
     }
 
     private fun shutdown() {
@@ -131,6 +144,7 @@ class TranslateService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 42
+        private const val STOPPED_ID = 43
         private const val ACTION_START = "com.jum3a.livetranslate.START"
         private const val ACTION_STOP = "com.jum3a.livetranslate.STOP"
 
@@ -138,6 +152,23 @@ class TranslateService : Service() {
             ContextCompat.startForegroundService(
                 context, Intent(context, TranslateService::class.java).setAction(ACTION_START),
             )
+        }
+
+        /** "Alo stopped listening": shown when listening ended without the user pressing Stop. */
+        fun notifyStopped(context: Context, why: String) {
+            val open = PendingIntent.getActivity(
+                context, 2,
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val n = NotificationCompat.Builder(context, App.CHANNEL_STATUS)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("Alo stopped listening")
+                .setContentText(why)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            runCatching { context.getSystemService(NotificationManager::class.java).notify(STOPPED_ID, n) }
         }
 
         fun stop(context: Context) {

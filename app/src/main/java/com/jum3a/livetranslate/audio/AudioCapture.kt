@@ -17,7 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import com.jum3a.livetranslate.settings.MicSource
 
-class MicConfig(
+data class MicConfig(
     val source: MicSource,
     /** Winner of the microphone test, tried first in AUTO mode. */
     val testedSource: MicSource?,

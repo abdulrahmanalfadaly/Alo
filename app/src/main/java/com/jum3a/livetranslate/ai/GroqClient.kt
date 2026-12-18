@@ -1,5 +1,6 @@
 package com.jum3a.livetranslate.ai
 
+import com.jum3a.livetranslate.usage.GroqLimit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -7,6 +8,7 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -28,10 +30,21 @@ class GroqException(
                 ("decommission" in m || "does not exist" in m || "not supported" in m ||
                     "not found" in m || "blocked" in m || "access" in m)
         }
+
+    /** Groq couldn't read the uploaded audio file. */
+    val isBadAudio: Boolean
+        get() {
+            if (httpCode != 400) return false
+            val m = message.orEmpty().lowercase()
+            return "file" in m || "audio" in m || "decode" in m || "format" in m || "media" in m
+        }
 }
 
 data class AsrSegment(val text: String, val noSpeechProb: Double, val avgLogprob: Double, val compressionRatio: Double)
 data class AsrResult(val text: String, val segments: List<AsrSegment>, val language: String?)
+
+/** A chat answer with its token counts. */
+class ChatReply(val text: String, val inputTokens: Long = 0, val outputTokens: Long = 0, val cachedTokens: Long = 0)
 
 /** Chat completions, separated out so the translator can be tested without the network. */
 interface ChatBackend {
@@ -48,6 +61,17 @@ interface ChatBackend {
         maxTokens: Int = 1500,
         responseFormat: JSONObject? = null,
     ): String
+
+    /** The same request, with the tokens it used. */
+    suspend fun chatWithUsage(
+        apiKey: String,
+        model: String,
+        system: String,
+        user: String,
+        temperature: Double = 0.2,
+        maxTokens: Int = 1500,
+        responseFormat: JSONObject? = null,
+    ): ChatReply = ChatReply(chat(apiKey, model, system, user, temperature, maxTokens, responseFormat))
 }
 
 /** Minimal client for Groq's OpenAI-compatible API (free tier at console.groq.com). */
@@ -55,15 +79,21 @@ class GroqClient(private val http: OkHttpClient) : ChatBackend {
     private val base = "https://api.groq.com/openai/v1"
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
+    /** Called with Groq's rate-limit headers after every answer (requests left today, tokens left this minute). */
+    var onLimit: ((model: String, limit: GroqLimit) -> Unit)? = null
+
+    /** [audio] is a WAV or M4A file; [fileName] tells Groq which ("speech.wav", "speech.m4a"). */
     suspend fun transcribe(
         apiKey: String,
-        wav: ByteArray,
+        audio: ByteArray,
+        fileName: String,
         model: String,
         language: String?,
         prompt: String?,
     ): AsrResult = withContext(Dispatchers.IO) {
+        val mime = if (fileName.endsWith(".m4a")) "audio/mp4" else "audio/wav"
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("file", "speech.wav", wav.toRequestBody("audio/wav".toMediaType()))
+            .addFormDataPart("file", fileName, audio.toRequestBody(mime.toMediaType()))
             .addFormDataPart("model", model)
             .addFormDataPart("response_format", "verbose_json")
             .addFormDataPart("temperature", "0")
@@ -73,6 +103,7 @@ class GroqClient(private val http: OkHttpClient) : ChatBackend {
             }
             .build()
         val json = execute(
+            model,
             Request.Builder().url("$base/audio/transcriptions")
                 .header("Authorization", "Bearer $apiKey")
                 .post(body)
@@ -100,7 +131,17 @@ class GroqClient(private val http: OkHttpClient) : ChatBackend {
         temperature: Double,
         maxTokens: Int,
         responseFormat: JSONObject?,
-    ): String = withContext(Dispatchers.IO) {
+    ): String = chatWithUsage(apiKey, model, system, user, temperature, maxTokens, responseFormat).text
+
+    override suspend fun chatWithUsage(
+        apiKey: String,
+        model: String,
+        system: String,
+        user: String,
+        temperature: Double,
+        maxTokens: Int,
+        responseFormat: JSONObject?,
+    ): ChatReply = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
             put("model", model)
             put(
@@ -122,24 +163,33 @@ class GroqClient(private val http: OkHttpClient) : ChatBackend {
             }
         }
         val json = execute(
+            model,
             Request.Builder().url("$base/chat/completions")
                 .header("Authorization", "Bearer $apiKey")
                 .post(payload.toString().toRequestBody(jsonType))
                 .build(),
         )
-        json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim()
+        val usage = json.optJSONObject("usage")
+        ChatReply(
+            text = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim(),
+            inputTokens = usage?.optLong("prompt_tokens") ?: 0,
+            outputTokens = usage?.optLong("completion_tokens") ?: 0,
+            cachedTokens = usage?.optJSONObject("prompt_tokens_details")?.optLong("cached_tokens") ?: 0,
+        )
     }
 
     suspend fun listModels(apiKey: String): List<String> = withContext(Dispatchers.IO) {
         val json = execute(
+            null,
             Request.Builder().url("$base/models").header("Authorization", "Bearer $apiKey").get().build(),
         )
         val data = json.optJSONArray("data") ?: JSONArray()
         (0 until data.length()).map { data.getJSONObject(it).optString("id") }.filter { it.isNotBlank() }
     }
 
-    private fun execute(request: Request): JSONObject {
+    private fun execute(model: String?, request: Request): JSONObject {
         http.newCall(request).execute().use { resp ->
+            if (model != null) reportLimit(model, resp)
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 var message = "HTTP ${resp.code}"
@@ -154,5 +204,22 @@ class GroqClient(private val http: OkHttpClient) : ChatBackend {
             }
             return JSONObject(text)
         }
+    }
+
+    private fun reportLimit(model: String, resp: Response) {
+        val cb = onLimit ?: return
+        val reqLeft = resp.header("x-ratelimit-remaining-requests")?.toLongOrNull()
+        val tokLeft = resp.header("x-ratelimit-remaining-tokens")?.toLongOrNull()
+        if (reqLeft == null && tokLeft == null) return
+        cb(
+            model,
+            GroqLimit(
+                requestsLeft = reqLeft,
+                requestsLimit = resp.header("x-ratelimit-limit-requests")?.toLongOrNull(),
+                tokensLeft = tokLeft,
+                tokensLimit = resp.header("x-ratelimit-limit-tokens")?.toLongOrNull(),
+                at = System.currentTimeMillis(),
+            ),
+        )
     }
 }

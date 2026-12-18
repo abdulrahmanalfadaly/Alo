@@ -96,7 +96,11 @@ import com.jum3a.livetranslate.R
 import com.jum3a.livetranslate.audio.AudioCapture
 import com.jum3a.livetranslate.audio.MicTest
 import com.jum3a.livetranslate.settings.AppSettings
+import com.jum3a.livetranslate.diag.Reports
 import com.jum3a.livetranslate.settings.ClaudeModel
+import com.jum3a.livetranslate.usage.GroqLimit
+import com.jum3a.livetranslate.usage.UsageMeter
+import com.jum3a.livetranslate.usage.UsageTotals
 import com.jum3a.livetranslate.settings.Defaults
 import com.jum3a.livetranslate.settings.Languages
 import com.jum3a.livetranslate.settings.MicSource
@@ -154,9 +158,11 @@ fun SettingsScreen(onBack: () -> Unit) {
             ) {
                 TranslationGroup(s, store)
                 ServicesGroup(s, store)
+                UsageGroup()
                 MicrophoneGroup(s, store, engineState.running)
                 DisplayGroup(s, store)
                 UpdatesGroup(s, store)
+                ReportsGroup(s, store)
                 AdvancedGroup(s, store)
                 Footer()
             }
@@ -216,7 +222,10 @@ private fun ServicesGroup(s: AppSettings, store: SettingsStore) {
         NavRow("Claude", keyLabel(s.claudeKey)) { editing = "claude" }
         if (s.claudeKey.isNotBlank()) {
             RowDivider()
-            NavRow("Claude model", s.claudeModel.title) { pickModel = true }
+            NavRow(
+                "Claude model",
+                if (s.claudeModel == ClaudeModel.AUTO) "Auto · ${s.claudeModel.resolve(s.pace).title}" else s.claudeModel.title,
+            ) { pickModel = true }
         }
     }
     when (editing) {
@@ -428,6 +437,8 @@ private fun DisplayGroup(s: AppSettings, store: SettingsStore) {
         RowDivider()
         SwitchRow("Show original", s.showMalay) { v -> store.update { it.copy(showMalay = v) } }
         RowDivider()
+        SwitchRow("Timing", s.showTiming) { v -> store.update { it.copy(showTiming = v) } }
+        RowDivider()
         SwitchRow("Keep screen on", s.keepScreenOn) { v -> store.update { it.copy(keepScreenOn = v) } }
         if (!unrestricted) {
             RowDivider()
@@ -440,6 +451,122 @@ private fun DisplayGroup(s: AppSettings, store: SettingsStore) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun UsageGroup() {
+    val usage = Graph.usage
+    val version by usage.version.collectAsStateWithLifecycle()
+    val session by usage.session.collectAsStateWithLifecycle()
+    val limits by usage.groqLimits.collectAsStateWithLifecycle()
+    val periods = remember(version) { listOf("Today" to usage.today(), "This month" to usage.month(), "All time" to usage.allTime()) }
+    var open by remember { mutableStateOf<String?>(null) }
+    val rows = listOf("Session" to session) + periods
+    Group("Usage") {
+        rows.forEachIndexed { i, (label, t) ->
+            if (i > 0) RowDivider()
+            NavRow(label, if (t.isEmpty) "None" else "${UsageMeter.money(t.cost)} · ${UsageMeter.minutes(t.audioMs)}") { open = label }
+        }
+    }
+    rows.firstOrNull { it.first == open }?.let { (label, t) -> UsageDialog(label, t, limits) { open = null } }
+}
+
+@Composable
+private fun UsageDialog(title: String, totals: UsageTotals, limits: Map<String, GroqLimit>, onDismiss: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SheetColor,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (totals.isEmpty) Text("None", color = colors.onSurfaceVariant)
+                totals.models.entries.sortedByDescending { it.value.cost + it.value.audioMs / 1e9 }.forEach { (model, u) ->
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(UsageMeter.shortModel(model), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            Text(UsageMeter.money(u.cost), style = MaterialTheme.typography.titleSmall, color = if (u.cost > 0) Gold else colors.onSurfaceVariant)
+                        }
+                        Text(
+                            buildList {
+                                add("${u.calls} calls")
+                                if (u.audioMs > 0) add(UsageMeter.minutes(u.audioMs))
+                                if (u.input + u.cacheRead + u.cacheWrite > 0) add("in ${UsageMeter.tokens(u.input + u.cacheRead + u.cacheWrite)}")
+                                if (u.cacheRead > 0) add("cached ${UsageMeter.tokens(u.cacheRead)}")
+                                if (u.output > 0) add("out ${UsageMeter.tokens(u.output)}")
+                            }.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (limits.isNotEmpty()) {
+                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                    Text("Groq limits left", style = MaterialTheme.typography.titleSmall)
+                    limits.entries.sortedBy { it.key }.forEach { (model, l) ->
+                        Text(
+                            "${UsageMeter.shortModel(model)} · " + listOfNotNull(
+                                l.requestsLeft?.let { "$it/${l.requestsLimit ?: "?"} today" },
+                                l.tokensLeft?.let { "${UsageMeter.tokens(it)}/${l.tokensLimit?.let(UsageMeter::tokens) ?: "?"} a minute" },
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun ReportsGroup(s: AppSettings, store: SettingsStore) {
+    val context = LocalContext.current
+    val reports = Graph.reports
+    val status by reports.status.collectAsStateWithLifecycle()
+    var editing by remember { mutableStateOf(false) }
+    Group("Reports") {
+        NavRow("GitHub", keyLabel(s.githubToken)) { editing = true }
+        if (s.githubToken.isNotBlank()) {
+            RowDivider()
+            SwitchRow("Send automatically", s.autoSendReports) { v -> store.update { it.copy(autoSendReports = v) } }
+        }
+        RowDivider()
+        ActionRow(
+            "Send report",
+            when (status) {
+                is Reports.Status.Sending -> "Sending"
+                is Reports.Status.Failed -> "Retry"
+                else -> "Send"
+            },
+        ) {
+            val file = reports.save("report", Graph.engine.report(), send = s.githubToken.isNotBlank())
+            if (s.githubToken.isBlank()) runCatching { context.startActivity(reports.shareIntent(file)) }
+        }
+        (status as? Reports.Status.Failed)?.let {
+            Text(
+                it.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp),
+            )
+        }
+    }
+    if (editing) {
+        KeyDialog(
+            title = "GitHub token",
+            value = s.githubToken,
+            hint = "github_pat_…",
+            getUrl = Reports.tokenUrl(reports.repo),
+            onChange = { v -> store.update { it.copy(githubToken = v) } },
+            test = { reports.test(store.value.githubToken) },
+            onDismiss = {
+                editing = false
+                if (store.value.githubToken.isNotBlank() && store.value.autoSendReports) reports.sendPending()
+            },
+        )
     }
 }
 

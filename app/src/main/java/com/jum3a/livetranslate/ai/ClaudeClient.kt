@@ -24,8 +24,17 @@ interface ClaudeBackend {
     /**
      * Plain-text request. [cached] are blocks of the talk so far that never change once written
      * (served from the prompt cache); [fresh] is the new part. Effort: "low", "medium" or "high".
+     * After [timeoutMs] the request is abandoned (live speech can't wait).
      */
-    suspend fun complete(apiKey: String, model: String, system: String, cached: List<String>, fresh: String, effort: String): Reply
+    suspend fun complete(
+        apiKey: String,
+        model: String,
+        system: String,
+        cached: List<String>,
+        fresh: String,
+        effort: String,
+        timeoutMs: Long = 60_000,
+    ): Reply
 
     /** Checks the key without spending tokens (lists the models). */
     suspend fun checkKey(apiKey: String)
@@ -36,6 +45,8 @@ interface ClaudeBackend {
         val cacheReadTokens: Long = 0,
         val cacheWriteTokens: Long = 0,
         val outputTokens: Long = 0,
+        /** The model that answered (a fallback model if the first one declined), when the API says. */
+        val model: String? = null,
     )
 }
 
@@ -44,9 +55,7 @@ interface ClaudeBackend {
  * Used only when the user adds their own Claude key. (Anthropic's Java SDK did the same job but
  * made the app about five times bigger and the release build several minutes slower.)
  */
-class ClaudeClient(http: OkHttpClient) : ClaudeBackend {
-    // Live speech: after a minute, give up and let Groq take over rather than keep waiting.
-    private val http = http.newBuilder().callTimeout(60, TimeUnit.SECONDS).build()
+class ClaudeClient(private val http: OkHttpClient) : ClaudeBackend {
 
     override suspend fun complete(
         apiKey: String,
@@ -55,33 +64,36 @@ class ClaudeClient(http: OkHttpClient) : ClaudeBackend {
         cached: List<String>,
         fresh: String,
         effort: String,
+        timeoutMs: Long,
     ): ClaudeBackend.Reply = withContext(Dispatchers.IO) {
         val fallback = hasServerFallback(model)
         val request = Request.Builder().url("$BASE/messages")
             .claudeHeaders(apiKey, beta = if (fallback) FALLBACK_BETA else null)
             .post(body(model, system, cached, fresh, effort, fallback).toString().toRequestBody(JSON_TYPE))
             .build()
-        parseReply(send(request))
+        // Live speech: past the timeout, give up and let Groq take over rather than keep waiting.
+        val client = http.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        parseReply(send(client, request))
     }
 
     override suspend fun checkKey(apiKey: String) = withContext(Dispatchers.IO) {
-        send(Request.Builder().url("$BASE/models?limit=1").claudeHeaders(apiKey).get().build())
+        send(http.newBuilder().callTimeout(20, TimeUnit.SECONDS).build(), Request.Builder().url("$BASE/models?limit=1").claudeHeaders(apiKey).get().build())
         Unit
     }
 
     /** Sends the request, with one quick retry when Claude is busy or the connection drops. */
-    private suspend fun send(request: Request): String = try {
-        call(request)
+    private suspend fun send(client: OkHttpClient, request: Request): String = try {
+        call(client, request)
     } catch (e: ClaudeException) {
         val dropped = e.kind == ClaudeException.Kind.NETWORK && e.cause !is InterruptedIOException // not a timeout
         if (e.kind != ClaudeException.Kind.BUSY && !dropped) throw e
         delay(RETRY_DELAY_MS)
-        call(request)
+        call(client, request)
     }
 
-    private fun call(request: Request): String {
+    private fun call(client: OkHttpClient, request: Request): String {
         try {
-            http.newCall(request).execute().use { response ->
+            client.newCall(request).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) throw errorFor(response.code, text)
                 return text
@@ -165,6 +177,7 @@ class ClaudeClient(http: OkHttpClient) : ClaudeBackend {
                 cacheReadTokens = usage.optLong("cache_read_input_tokens"),
                 cacheWriteTokens = usage.optLong("cache_creation_input_tokens"),
                 outputTokens = usage.optLong("output_tokens"),
+                model = json.optString("model").ifBlank { null },
             )
         }
 

@@ -8,7 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.jum3a.livetranslate.ai.AsrFilter
-import com.jum3a.livetranslate.ai.AsrResult
+import com.jum3a.livetranslate.ai.ClaudeBackend
 import com.jum3a.livetranslate.ai.ClaudeInterpreter
 import com.jum3a.livetranslate.ai.GroqClient
 import com.jum3a.livetranslate.ai.GroqException
@@ -21,12 +21,16 @@ import com.jum3a.livetranslate.audio.Resampler
 import com.jum3a.livetranslate.audio.Segment
 import com.jum3a.livetranslate.audio.Segmenter
 import com.jum3a.livetranslate.audio.SegmenterParams
+import com.jum3a.livetranslate.diag.Diagnostics
+import com.jum3a.livetranslate.diag.Reports
 import com.jum3a.livetranslate.settings.AppSettings
 import com.jum3a.livetranslate.settings.Defaults
 import com.jum3a.livetranslate.settings.Languages
 import com.jum3a.livetranslate.settings.MicSource
 import com.jum3a.livetranslate.settings.Pace
 import com.jum3a.livetranslate.settings.SettingsStore
+import com.jum3a.livetranslate.usage.CallUsage
+import com.jum3a.livetranslate.usage.UsageMeter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,13 +46,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -56,6 +56,29 @@ import kotlin.math.abs
 
 /** WAITING: Claude (Accurate) is holding the line until the rest of the thought arrives. */
 enum class EntryStatus { QUEUED, TRANSCRIBING, TRANSLATING, WAITING, DONE, FAILED }
+
+/** How long one line took, step by step, and what it cost. Times are wall-clock milliseconds; 0 = not yet. */
+data class LineTiming(
+    /** When the piece of speech was complete (the pause after it was heard). */
+    val spokenEnd: Long,
+    val audioMs: Long = 0,
+    val asrStart: Long = 0,
+    val asrEnd: Long = 0,
+    val asrModel: String? = null,
+    /** Bytes sent for recognition, and their format ("m4a" or "wav"). */
+    val uploadBytes: Int = 0,
+    val uploadFormat: String? = null,
+    val mtStart: Long = 0,
+    val mtEnd: Long = 0,
+    val mtModel: String? = null,
+    val costUsd: Double = 0.0,
+) {
+    val asrMs: Long? get() = if (asrStart > 0 && asrEnd >= asrStart) asrEnd - asrStart else null
+    val mtMs: Long? get() = if (mtStart > 0 && mtEnd >= mtStart) mtEnd - mtStart else null
+
+    /** From the end of the speech to the translation on screen. */
+    val totalMs: Long? get() = if (mtEnd > 0 && spokenEnd > 0 && mtEnd >= spokenEnd) mtEnd - spokenEnd else null
+}
 
 data class Entry(
     val id: Long,
@@ -75,8 +98,12 @@ data class Entry(
     val edits: Int = 0,
     val status: EntryStatus = EntryStatus.QUEUED,
     val error: String? = null,
+    val timing: LineTiming? = null,
 ) {
     val hasTranslation: Boolean get() = !text.isNullOrBlank() || !text2.isNullOrBlank()
+    val pending: Boolean
+        get() = status == EntryStatus.QUEUED || status == EntryStatus.TRANSCRIBING ||
+            status == EntryStatus.TRANSLATING || status == EntryStatus.WAITING
 }
 
 data class Meter(
@@ -102,29 +129,39 @@ data class EngineState(
     /** Why Claude isn't translating right now (Groq is used instead). */
     val aiNotice: String? = null,
     val entries: List<Entry> = emptyList(),
+    /** When this transcript was started (it is saved under this time). */
+    val sessionStarted: Long = 0,
 )
 
 /**
  * The live pipeline:
- *   microphone → (resample to 16 kHz) → [Segmenter] → utterance WAV → Whisper (speech text) → Claude / Groq (translation) → screen.
+ *   microphone → (resample to 16 kHz) → [Segmenter] → utterance audio → Whisper (speech text) → Claude / Groq (translation) → screen.
  * Speech recognition and translation run as two queues so the next utterance can be
  * transcribed while the previous one is being translated.
  */
 class Engine(
     private val app: Context,
     private val settings: SettingsStore,
-    private val groq: GroqClient,
-    claude: com.jum3a.livetranslate.ai.ClaudeBackend? = null,
+    groq: GroqClient,
+    claude: ClaudeBackend? = null,
+    private val diag: Diagnostics,
+    private val usage: UsageMeter,
+    private val store: TranscriptStore,
+    private val reports: Reports? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val _state = MutableStateFlow(EngineState())
+    private val _state = MutableStateFlow(EngineState(sessionStarted = System.currentTimeMillis()))
     val state: StateFlow<EngineState> = _state.asStateFlow()
 
     private val _meter = MutableStateFlow(Meter())
     val meter: StateFlow<Meter> = _meter.asStateFlow()
 
-    private val translator = Translator(groq, claude)
+    private val translator = Translator(groq, claude).also { it.onUsage = { c -> recordUsage(c) } }
+    private val recognizer = Recognizer(groq, app.cacheDir, diag, { c -> recordUsage(c) }) { n ->
+        if (_state.value.notice != n) _state.update { it.copy(notice = n) }
+    }
+
     /** Each piece's audio (16 kHz PCM) until it has been recognised. */
     private val audio = ConcurrentHashMap<Long, ShortArray>()
     private val asrQueue = Channel<Long>(Channel.UNLIMITED)
@@ -132,16 +169,11 @@ class Engine(
     private val ids = AtomicLong(0)
     private var captureJob: Job? = null
 
-    // Speech models that hit their free limit cool down; retired ones are skipped for the session.
-    private val asrCoolUntil = ConcurrentHashMap<String, Long>()
-    private val asrDead: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
     @Volatile private var lastSpeech = ""
     /** Recent languages Whisper detected on its own (codes), newest last. */
     private val detected = ArrayDeque<String>()
     /** Chunks recognised since the language was last checked. */
     private var sinceCheck = 0
-    @Volatile private var transcriptFile: File? = null
 
     // Interpreter memory (only touched by the translation worker, apart from clear()).
     /** Unfinished speech held back from the last chunk, completed with the next one. */
@@ -155,11 +187,18 @@ class Engine(
     /** Running summary of the talk: topic, points, names, terms. */
     @Volatile private var summary = ""
     private var doneSinceSummary = 0
+    /** With Claude: how many of the talk's lines the notes already cover (lines Claude is no longer sent). */
+    @Volatile private var summarizedUpTo = 0
     private var summaryJob: Job? = null
 
+    /** The transcript as last saved, to save only when it changed. */
+    @Volatile private var savedEntries: List<Entry>? = null
+
     init {
+        restore()
         scope.launch { asrWorker() }
         scope.launch { mtWorker() }
+        scope.launch { autosave() }
     }
 
     val isRunning: Boolean get() = captureJob?.isActive == true
@@ -168,11 +207,19 @@ class Engine(
         if (isRunning) return true
         val s = settings.value
         if (s.apiKey.isBlank()) {
-            _state.update { it.copy(error = "Add your free Groq API key in Settings first.") }
+            _state.update { it.copy(error = "Add a Groq key") }
             return false
         }
-        _state.update { it.copy(running = true, error = null, notice = null, micHint = null, micInfo = "Starting microphone…") }
-        captureJob = scope.launch(Dispatchers.IO) { capture(s) }
+        val started = System.currentTimeMillis()
+        diag.log("session", "start · ${describe(s)}")
+        _state.update { it.copy(running = true, error = null, notice = null, micHint = null, micInfo = "Starting…") }
+        captureJob = scope.launch(Dispatchers.IO) {
+            try {
+                capture(started)
+            } finally {
+                onRunEnded(started)
+            }
+        }
         return true
     }
 
@@ -191,8 +238,12 @@ class Engine(
         summaryJob?.cancel()
         summary = ""
         doneSinceSummary = 0
-        transcriptFile = null
-        _state.update { it.copy(entries = emptyList(), notice = null) }
+        summarizedUpTo = 0
+        usage.resetSession()
+        diag.log("session", "cleared")
+        val now = System.currentTimeMillis()
+        store.markCleared(now)
+        _state.update { it.copy(entries = emptyList(), notice = null, sessionStarted = now) }
     }
 
     fun retry(id: Long) {
@@ -210,35 +261,88 @@ class Engine(
         }
     }
 
-    fun exportText(): String = buildString {
-        val time = SimpleDateFormat("HH:mm:ss", Locale.US)
-        appendLine("Alo — ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())}")
-        appendLine()
-        for (e in _state.value.entries) {
-            if (e.source == null && !e.hasTranslation) continue
-            appendLine("[${time.format(Date(e.time))}]")
-            e.text?.let { appendLine(it) }
-            e.text2?.let { appendLine(it) }
-            e.source?.let { appendLine("(${e.lang ?: "Original"}) $it") }
-            appendLine()
+    fun exportText(): String = TranscriptStore.text(_state.value.entries, _state.value.sessionStarted)
+
+    /** A report of the transcript on screen, for "Send report". */
+    fun report(): String {
+        val st = _state.value
+        return SessionReport.build(
+            device = diag.deviceLine(),
+            settings = describe(settings.value),
+            started = st.sessionStarted,
+            ended = System.currentTimeMillis(),
+            lines = st.entries,
+            events = diag.since(st.sessionStarted),
+            usage = usage.session.value,
+            limits = usage.groqLimits.value,
+        )
+    }
+
+    // ---------------------------------------------------------------- session
+
+    /** Brings back the transcript if the app was closed or killed in the middle of it. */
+    private fun restore() {
+        val r = runCatching { store.latest(RESTORE_WITHIN_MS) }.getOrNull() ?: return
+        val kept = r.entries.filter { !it.pending && (it.hasTranslation || it.source != null) }
+        if (kept.isEmpty()) return
+        ids.set(kept.maxOf { it.id })
+        lastMtId = ids.get()
+        savedEntries = kept
+        _state.value = EngineState(entries = kept, sessionStarted = r.started)
+        diag.log("session", "restored ${kept.size} lines")
+    }
+
+    /** Saves the transcript every couple of seconds while it changes. */
+    private suspend fun autosave() {
+        while (true) {
+            delay(AUTOSAVE_MS)
+            val st = _state.value
+            val kept = st.entries.filter { !it.pending }
+            if (kept == savedEntries || kept.none { it.hasTranslation }) continue
+            savedEntries = kept
+            withContext(Dispatchers.IO) {
+                runCatching { store.save(SessionRecord(st.sessionStarted, System.currentTimeMillis(), kept)) }
+                    .onFailure { diag.log("store", "save failed: ${it.message}") }
+            }
         }
     }
 
+    /** After Stop: once the last pieces are translated, a report of this run is saved (and uploaded). */
+    private fun onRunEnded(started: Long) {
+        diag.log("session", "stop")
+        val r = reports ?: return
+        scope.launch {
+            val until = System.currentTimeMillis() + 60_000
+            while (System.currentTimeMillis() < until && _state.value.entries.any { it.pending }) delay(1_000)
+            val lines = _state.value.entries.filter { (it.timing?.spokenEnd?.takeIf { t -> t > 0 } ?: it.time) >= started }
+            val error = _state.value.error
+            if (lines.isEmpty() && error == null) return@launch
+            val s = settings.value
+            val text = SessionReport.build(
+                diag.deviceLine(), describe(s), started, System.currentTimeMillis(), lines, diag.since(started),
+                usage.session.value, usage.groqLimits.value,
+            )
+            runCatching { r.save("session", text, send = s.autoSendReports && s.githubToken.isNotBlank()) }
+        }
+    }
+
+    private fun recordUsage(c: CallUsage) = usage.record(c)
+
     // ---------------------------------------------------------------- capture
 
-    private suspend fun capture(s: AppSettings) {
-        val startWall = System.currentTimeMillis()
-        val segmenter = Segmenter(
-            AudioCapture.SAMPLE_RATE,
-            SegmenterParams(
-                sensitivity = if (s.autoSensitivity) null else s.sensitivity,
-                minSegMs = s.pace.minSegMs,
-                maxSegMs = s.pace.maxSegMs,
-                pauseStartMs = s.pace.pauseStartMs,
-                pauseEndMs = s.pace.pauseEndMs,
-            ),
-        ) { seg -> onSegment(seg, startWall) }
-        val config = MicConfig(s.micSource, s.testedSource, s.inputDeviceId, s.phoneProcessing)
+    private fun segmenterParams(s: AppSettings) = SegmenterParams(
+        sensitivity = if (s.autoSensitivity) null else s.sensitivity,
+        minSegMs = s.pace.minSegMs,
+        maxSegMs = s.pace.maxSegMs,
+        pauseStartMs = s.pace.pauseStartMs,
+        pauseEndMs = s.pace.pauseEndMs,
+    )
+
+    private fun micConfig(s: AppSettings) = MicConfig(s.micSource, s.testedSource, s.inputDeviceId, s.phoneProcessing)
+
+    private suspend fun capture(startWall: Long) {
+        val segmenter = Segmenter(AudioCapture.SAMPLE_RATE, segmenterParams(settings.value)) { seg -> onSegment(seg, startWall) }
+        var config = micConfig(settings.value)
         val am = app.getSystemService(AudioManager::class.java)
 
         val silentSources = mutableSetOf<MicSource>()
@@ -269,11 +373,10 @@ class Engine(
                 mic = opened
                 val rec = opened.record
                 rec.startRecording()
-                if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                    error("The microphone is busy. Close other apps that may be recording and try again.")
-                }
+                if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) error("Mic busy")
                 silenced.set(false)
                 recordingCb = watchSilencing(am, rec, silenced)
+                diag.log("mic", "open ${opened.description} · ${opened.sampleRate} Hz · ${opened.source}")
                 _state.update { it.copy(micInfo = opened.description) }
 
                 val resampler = Resampler(opened.sampleRate, AudioCapture.SAMPLE_RATE)
@@ -286,7 +389,7 @@ class Engine(
                     var filled = 0
                     while (filled < chunk.size) {
                         val n = rec.read(chunk, filled, chunk.size - filled)
-                        if (n < 0) error("Microphone stopped working (code $n).")
+                        if (n < 0) error("Mic stopped (code $n)")
                         filled += n
                     }
 
@@ -305,7 +408,8 @@ class Engine(
                     if (!heardAnything && !allSilent && zeroMs >= SILENT_SWITCH_MS) {
                         silentSources += opened.source
                         if (AudioCapture.candidates(app, config, silentSources).isEmpty()) allSilent = true
-                        _state.update { it.copy(micHint = if (allSilent) NO_SOUND_HINT else "No sound from ${opened.source.short}, trying another mode…") }
+                        diag.log("mic", "no sound from ${opened.source}")
+                        _state.update { it.copy(micHint = if (allSilent) NO_SOUND_HINT else "No sound · trying another mic mode") }
                         break@reading
                     }
 
@@ -317,15 +421,36 @@ class Engine(
                             else -> null
                         }
                         clipChunks = 0
-                        if (_state.value.micHint != hint) _state.update { it.copy(micHint = hint) }
+                        if (_state.value.micHint != hint) {
+                            if (hint != null) diag.log("mic", "hint: $hint")
+                            _state.update { it.copy(micHint = hint) }
+                        }
                         // Recognition falling behind (slow internet, free limit): send fewer, longer chunks.
                         val backlog = _state.value.entries.count {
                             it.status == EntryStatus.QUEUED || it.status == EntryStatus.TRANSCRIBING
                         }
-                        segmenter.stretch = when {
+                        val stretch = when {
                             backlog >= 3 -> 1.5f
                             backlog <= 1 -> 1f
                             else -> segmenter.stretch
+                        }
+                        if (stretch != segmenter.stretch) diag.log("mic", "backlog $backlog · pieces x$stretch")
+                        segmenter.stretch = stretch
+
+                        // Settings changed while listening: Speed and sensitivity apply at once,
+                        // a different microphone choice reopens the mic.
+                        val now = settings.value
+                        val params = segmenterParams(now)
+                        if (params != segmenter.params) {
+                            segmenter.params = params
+                            diag.log("mic", "speed ${now.pace.title} · sensitivity ${params.sensitivity ?: "auto"}")
+                        }
+                        if (micConfig(now) != config) {
+                            config = micConfig(now)
+                            silentSources.clear()
+                            allSilent = false
+                            diag.log("mic", "mic settings changed, reopening")
+                            break@reading
                         }
                     }
 
@@ -345,6 +470,7 @@ class Engine(
                     if (devicesChanged.getAndSet(false) &&
                         AudioCapture.preferredDeviceId(app, config.deviceId) != opened.deviceId
                     ) {
+                        diag.log("mic", "input device changed")
                         break@reading
                     }
                 }
@@ -356,7 +482,8 @@ class Engine(
         } catch (e: CancellationException) {
             // Normal stop.
         } catch (e: Throwable) {
-            _state.update { it.copy(error = e.message ?: "Microphone error") }
+            diag.log("mic", "error: ${e.javaClass.simpleName}: ${e.message}")
+            _state.update { it.copy(error = e.message ?: "Mic error") }
         } finally {
             runCatching { segmenter.flush() }
             recordingCb?.let { runCatching { am.unregisterAudioRecordingCallback(it) } }
@@ -384,17 +511,23 @@ class Engine(
     private fun onSegment(seg: Segment, startWall: Long) {
         val norm = AudioUtil.normalize(seg.samples, seg.speechRms, MAX_BOOST_DB)
         val id = ids.incrementAndGet()
+        val now = System.currentTimeMillis()
 
         // If the internet is down for a long time, don't hold unlimited audio in memory.
         while (audio.size >= MAX_BACKLOG) {
             val oldest = audio.keys.minOrNull() ?: break
             audio.remove(oldest)
-            updateEntry(oldest) { it.copy(status = EntryStatus.FAILED, error = "Skipped: fell too far behind (check your internet)") }
+            diag.log("seg", "#$oldest skipped: backlog full")
+            updateEntry(oldest) { it.copy(status = EntryStatus.FAILED, error = "Skipped · too far behind") }
         }
         audio[id] = norm.pcm
+        diag.log("seg", "#$id ${seg.durationMs} ms · speech ${seg.speechMs} ms · gain ${"%+.0f".format(norm.gainDb)} dB")
         _state.update {
             it.copy(
-                entries = it.entries + Entry(id, startWall + seg.startOffsetMs, seg.durationMs),
+                entries = it.entries + Entry(
+                    id, startWall + seg.startOffsetMs, seg.durationMs,
+                    timing = LineTiming(spokenEnd = now, audioMs = seg.durationMs),
+                ),
                 lastBoostDb = norm.gainDb,
             )
         }
@@ -418,7 +551,7 @@ class Engine(
                 audio.remove(first)
                 continue
             }
-            awaitAsrModel()
+            recognizer.awaitModel()
             val batch = mutableListOf(first)
             var samples = audio[first]?.size ?: 0
             while (true) {
@@ -440,43 +573,48 @@ class Engine(
         }
     }
 
-    /** Waits (showing why) while every speech-recognition model is at Groq's free limit. */
-    private suspend fun awaitAsrModel() {
-        while (true) {
-            val now = System.currentTimeMillis()
-            val live = Defaults.ASR_MODELS.filter { it !in asrDead }
-            if (live.isEmpty() || live.any { (asrCoolUntil[it] ?: 0L) <= now }) return
-            val waitMs = (live.minOf { asrCoolUntil[it] ?: now } - now).coerceIn(1_000L, 60_000L)
-            _state.update { it.copy(notice = "Groq free limit reached — waiting ${(waitMs + 999) / 1000}s…") }
-            delay(waitMs)
-        }
-    }
-
     private suspend fun transcribeBatch(batch: List<Long>) {
         val id = batch.first()
         val s = settings.value
-        for (b in batch) updateEntry(b) { it.copy(status = EntryStatus.TRANSCRIBING, error = null) }
+        val asrStart = System.currentTimeMillis()
+        for (b in batch) {
+            updateEntry(b) { it.copy(status = EntryStatus.TRANSCRIBING, error = null, timing = it.timing?.copy(asrStart = asrStart)) }
+        }
         try {
             val pcm = joinAudio(batch.mapNotNull { audio[it] })
-            val wav = AudioUtil.wav(pcm, AudioCapture.SAMPLE_RATE)
             val prompt = whisperPrompt(s)
             val asrLanguage = s.fromLanguage?.code ?: autoLanguage()
-            val result = transcribe(s, wav, prompt, asrLanguage)
+            val result = recognizer.transcribe(s.apiKey, pcm, AudioCapture.SAMPLE_RATE, prompt, asrLanguage)
+            val asrEnd = System.currentTimeMillis()
             batch.forEach { audio.remove(it) }
             // The merged pieces become one line.
-            if (batch.size > 1) {
-                val rest = batch.drop(1).mapNotNull { find(it) }
-                batch.drop(1).forEach { removeEntry(it) }
-                updateEntry(id) { e -> e.copy(durationMs = e.durationMs + rest.sumOf { it.durationMs }) }
+            val pieces = batch.mapNotNull { find(it) }
+            if (batch.size > 1) batch.drop(1).forEach { removeEntry(it) }
+            val spokenEnd = pieces.mapNotNull { it.timing?.spokenEnd }.maxOrNull() ?: asrEnd
+            val audioMs = pcm.size * 1000L / AudioCapture.SAMPLE_RATE
+            updateEntry(id) { e ->
+                e.copy(
+                    durationMs = pieces.sumOf { it.durationMs },
+                    timing = LineTiming(
+                        spokenEnd = spokenEnd, audioMs = audioMs, asrStart = asrStart, asrEnd = asrEnd,
+                        asrModel = result.model, uploadBytes = result.bytes, uploadFormat = result.format,
+                    ),
+                )
             }
-            val text = AsrFilter.clean(result, prompt)
+            val text = AsrFilter.clean(result.asr, prompt)
+            diag.log(
+                "asr",
+                "#$id ${batch.size} piece(s) $audioMs ms → ${result.model} ${result.format} ${result.bytes / 1024} KB " +
+                    "${result.ms} ms · ${result.asr.language ?: "?"} · " +
+                    "\"${text.ifBlank { "(dropped: ${result.asr.text.trim().take(60)})" }.take(100)}\"",
+            )
             if (text.isBlank()) {
                 removeEntry(id)
                 return
             }
             lastSpeech = text
             val lang = if (s.fromLanguage == null) {
-                (Languages.byName(result.language) ?: Languages.find(asrLanguage))?.also { l ->
+                (Languages.byName(result.asr.language) ?: Languages.find(asrLanguage))?.also { l ->
                     if (asrLanguage == null) synchronized(detected) {
                         detected.addLast(l.code)
                         while (detected.size > 3) detected.removeFirst()
@@ -490,6 +628,7 @@ class Engine(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            diag.log("asr", "#$id failed: ${e.javaClass.simpleName}: ${e.message}")
             // Each piece keeps its own audio, so Retry works on any of them.
             for (b in batch) updateEntry(b) { it.copy(status = EntryStatus.FAILED, error = friendly(e)) }
             if (e is GroqException && e.isAuth) _state.update { it.copy(error = friendly(e)) }
@@ -562,11 +701,15 @@ class Engine(
         if (held != null) {
             removeEntry(held.id)
             updateEntry(id) {
-                it.copy(time = held.time, durationMs = held.durationMs + it.durationMs, lang = it.lang ?: held.lang, source = "$carryIn $asr")
+                it.copy(
+                    time = held.time, durationMs = held.durationMs + it.durationMs, lang = it.lang ?: held.lang, source = "$carryIn $asr",
+                    timing = it.timing?.copy(costUsd = it.timing.costUsd + (held.timing?.costUsd ?: 0.0)),
+                )
             }
         }
         // The line Claude may rewrite now that it hears what came next.
         val previous = if (inOrder) lastTranslated(before = id) else null
+        val mtStart = System.currentTimeMillis()
         updateEntry(id) { it.copy(status = EntryStatus.TRANSLATING, error = null) }
         try {
             val r = translator.translate(
@@ -586,6 +729,7 @@ class Engine(
                 ),
                 claudeChoice(s),
             )
+            val mtEnd = System.currentTimeMillis()
             postAiNotice()
             if (inOrder) {
                 lastMtId = id
@@ -602,34 +746,57 @@ class Engine(
                 }
             }
             lastSpeech = "${r.source} ${r.carry}".trim().ifBlank { lastSpeech }
+            val cost = r.usage?.costUsd ?: 0.0
+            val model = r.usage?.model ?: r.model
+            val outcome = when {
+                r.waiting -> "waiting"
+                r.isEmpty && r.revisesPrevious -> "joined previous"
+                r.isEmpty -> "empty"
+                else -> "done"
+            }
+            diag.log(
+                "mt",
+                "#$id $model ${mtEnd - mtStart} ms · in ${r.usage?.inputTokens ?: 0} cache ${r.usage?.cacheReadTokens ?: 0}" +
+                    "/${r.usage?.cacheWriteTokens ?: 0} out ${r.usage?.outputTokens ?: 0} · \$${"%.4f".format(cost)} · $outcome" +
+                    (if (r.revisesPrevious) " · revised previous" else "") +
+                    (if (r.carry.isNotBlank()) " · carry \"${r.carry.take(60)}\"" else ""),
+            )
             if (previous != null && r.revisesPrevious) {
                 updateEntry(previous.id) {
                     val text = r.revised ?: it.text
                     val text2 = r.revised2 ?: it.text2
+                    val joined = r.isEmpty && !r.waiting
                     it.copy(
                         text = text,
                         text2 = text2,
                         // Everything went into the previous line: its original text grows too.
-                        source = if (r.isEmpty && !r.waiting) join(it.source, r.source.ifBlank { asr }) else it.source,
+                        source = if (joined) join(it.source, r.source.ifBlank { asr }) else it.source,
                         // Words added to the end of a sentence just appear; a real correction is highlighted.
                         edits = if (extends(it.text, text) && extends(it.text2, text2)) it.edits else it.edits + 1,
+                        // This piece added no line of its own: its request is counted on the line it went into.
+                        timing = if (joined) it.timing?.copy(costUsd = it.timing.costUsd + cost) else it.timing,
                     )
                 }
             }
             if (r.waiting) {
-                updateEntry(id) { it.copy(status = EntryStatus.WAITING) }
+                updateEntry(id) { it.copy(status = EntryStatus.WAITING, timing = it.timing?.copy(costUsd = it.timing.costUsd + cost)) }
             } else if (r.isEmpty) {
                 removeEntry(id) // noise, merged into the previous line, or held back to finish the sentence next time
             } else {
                 updateEntry(id) {
-                    it.copy(source = r.source.ifBlank { asr }, text = r.text, text2 = r.text2, status = EntryStatus.DONE)
+                    it.copy(
+                        source = r.source.ifBlank { asr }, text = r.text, text2 = r.text2, status = EntryStatus.DONE,
+                        timing = (it.timing ?: LineTiming(spokenEnd = 0)).let { t ->
+                            t.copy(mtStart = mtStart, mtEnd = mtEnd, mtModel = model, costUsd = t.costUsd + cost)
+                        },
+                    )
                 }
-                find(id)?.let { saveToTranscript(it) }
-                maybeUpdateSummary(s)
+                afterLineDone(s)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            diag.log("mt", "#$id failed: ${e.javaClass.simpleName}: ${e.message}")
             if (inOrder) {
                 // Keep the held-back words with this line, so Retry translates them together.
                 lastMtId = id
@@ -650,6 +817,7 @@ class Engine(
         val held = find(waitingId)?.takeIf { it.status == EntryStatus.WAITING }
         waitingId = 0
         val line = if (held != null) null else find(carryEntryId)?.takeIf { it.status == EntryStatus.DONE }
+        val mtStart = System.currentTimeMillis()
         try {
             val r = translator.translate(
                 s.apiKey,
@@ -668,6 +836,10 @@ class Engine(
                 ),
                 claudeChoice(s),
             )
+            val mtEnd = System.currentTimeMillis()
+            val cost = r.usage?.costUsd ?: 0.0
+            val model = r.usage?.model ?: r.model
+            diag.log("mt", "flush $model ${mtEnd - mtStart} ms · \$${"%.4f".format(cost)} · \"${text.take(60)}\"")
             postAiNotice()
             if (held != null) {
                 // The speaker stopped before finishing the thought: translate what was said.
@@ -675,29 +847,37 @@ class Engine(
                     removeEntry(held.id)
                 } else {
                     updateEntry(held.id) {
-                        it.copy(source = r.source.ifBlank { text }, text = r.text, text2 = r.text2, status = EntryStatus.DONE)
+                        it.copy(
+                            source = r.source.ifBlank { text }, text = r.text, text2 = r.text2, status = EntryStatus.DONE,
+                            timing = (it.timing ?: LineTiming(spokenEnd = 0)).let { t ->
+                                t.copy(mtStart = mtStart, mtEnd = mtEnd, mtModel = model, costUsd = t.costUsd + cost)
+                            },
+                        )
                     }
-                    find(held.id)?.let { saveToTranscript(it) }
-                    maybeUpdateSummary(s)
+                    afterLineDone(s)
                 }
                 return
             }
             if (r.isEmpty) return
             if (line != null) {
                 updateEntry(line.id) {
-                    it.copy(source = join(it.source, r.source), text = join(it.text, r.text), text2 = join(it.text2, r.text2))
+                    it.copy(
+                        source = join(it.source, r.source), text = join(it.text, r.text), text2 = join(it.text2, r.text2),
+                        timing = it.timing?.copy(costUsd = it.timing.costUsd + cost),
+                    )
                 }
             } else {
                 val added = Entry(
                     ids.incrementAndGet(), System.currentTimeMillis(), 0, asr = text,
                     source = r.source, text = r.text, text2 = r.text2, status = EntryStatus.DONE,
+                    timing = LineTiming(spokenEnd = 0, mtStart = mtStart, mtEnd = mtEnd, mtModel = model, costUsd = cost),
                 )
                 _state.update { it.copy(entries = it.entries + added) }
             }
-            saveToTranscript(Entry(0, System.currentTimeMillis(), 0, source = r.source, text = r.text, text2 = r.text2, lang = line?.lang))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            diag.log("mt", "flush failed: ${e.javaClass.simpleName}: ${e.message}")
             // Keep the words visible even if the translation failed.
             if (held != null) {
                 updateEntry(held.id) {
@@ -709,14 +889,46 @@ class Engine(
         }
     }
 
-    /** Every few lines, refresh the running summary in the background (topic, points, names, terms). */
+    /**
+     * Keeps the notes the translator reads. Groq sees only the last few lines, so its running
+     * summary is refreshed every few lines. Claude reads the talk so far, so notes are only needed
+     * for the lines that no longer fit in what it is sent.
+     */
+    private fun afterLineDone(s: AppSettings) {
+        val claudeOn = s.claudeKey.isNotBlank() && translator.claudeProblem == null
+        if (claudeOn) summarizeDropped(s) else maybeUpdateSummary(s)
+    }
+
     private fun maybeUpdateSummary(s: AppSettings) {
         if (++doneSinceSummary < SUMMARY_EVERY || summaryJob?.isActive == true) return
         doneSinceSummary = 0
         val recent = recentTurns(before = Long.MAX_VALUE, count = 6)
         val current = summary
         summaryJob = scope.launch {
-            translator.summarize(s.apiKey, Defaults.SUMMARY_MODELS, s.topic, current, recent)?.let { summary = it }
+            translator.summarize(s.apiKey, Defaults.SUMMARY_MODELS, s.topic, current, recent)?.let {
+                summary = it
+                diag.log("notes", "updated (${it.length} chars)")
+            }
+        }
+    }
+
+    private fun summarizeDropped(s: AppSettings) {
+        if (summaryJob?.isActive == true) return
+        val history = recentTurns(before = Long.MAX_VALUE, count = Int.MAX_VALUE)
+        // The next request sends Claude the talk minus its newest line, from this line on.
+        val start = ClaudeInterpreter.windowStart(history.size - 1).coerceAtMost(history.size)
+        val from = summarizedUpTo.coerceAtMost(start)
+        if (start <= from) return
+        val dropped = history.subList(from, start)
+        val choice = claudeChoice(s)
+        summaryJob = scope.launch {
+            var notes = summary
+            for (part in dropped.chunked(SUMMARY_CHUNK)) {
+                notes = translator.summarize(s.apiKey, Defaults.SUMMARY_MODELS, s.topic, notes, part, choice) ?: return@launch
+            }
+            summary = notes
+            summarizedUpTo = start
+            diag.log("notes", "cover the first $start lines (${notes.length} chars)")
         }
     }
 
@@ -736,11 +948,14 @@ class Engine(
     }
 
     private fun claudeChoice(s: AppSettings): Translator.ClaudeChoice? =
-        s.claudeKey.takeIf { it.isNotBlank() }?.let { Translator.ClaudeChoice(it, s.claudeModel.id) }
+        s.claudeKey.takeIf { it.isNotBlank() }?.let { Translator.ClaudeChoice(it, s.claudeModel.resolve(s.pace).id) }
 
     private fun postAiNotice() {
         val problem = translator.claudeProblem
-        if (_state.value.aiNotice != problem) _state.update { it.copy(aiNotice = problem) }
+        if (_state.value.aiNotice != problem) {
+            diag.log("claude", problem ?: "back")
+            _state.update { it.copy(aiNotice = problem) }
+        }
     }
 
     private fun recentTurns(before: Long, count: Int): List<Translator.Turn> =
@@ -774,55 +989,6 @@ class Engine(
     private fun join(a: String?, b: String?): String? =
         listOfNotNull(a?.takeIf { it.isNotBlank() }, b?.takeIf { it.isNotBlank() }).joinToString(" ").ifBlank { null }
 
-    /**
-     * Speech recognition with automatic fallback: if the main Whisper model hits its free limit,
-     * the backup model (separate quota) is used until the main one is available again.
-     */
-    private suspend fun transcribe(s: AppSettings, wav: ByteArray, prompt: String, language: String?): AsrResult {
-        var failures = 0
-        var limitWaits = 0
-        var lastError: Exception? = null
-        while (true) {
-            val now = System.currentTimeMillis()
-            val live = Defaults.ASR_MODELS.filter { it !in asrDead }
-            if (live.isEmpty()) throw lastError ?: IOException("Speech recognition isn't available on Groq right now.")
-            val model = live.firstOrNull { (asrCoolUntil[it] ?: 0L) <= now }
-            if (model == null) {
-                // Every model is at its free limit: wait for the first one to come back.
-                if (++limitWaits > 3) throw lastError ?: IOException("Groq's free limit was reached.")
-                val waitMs = (live.minOf { asrCoolUntil[it] ?: now } - now).coerceIn(1_000L, 60_000L)
-                _state.update { it.copy(notice = "Groq free limit reached — waiting ${(waitMs + 999) / 1000}s…") }
-                delay(waitMs)
-                continue
-            }
-            try {
-                val result = groq.transcribe(s.apiKey, wav, model, language, prompt)
-                if (_state.value.notice != null) _state.update { it.copy(notice = null) }
-                return result
-            } catch (e: GroqException) {
-                lastError = e
-                when {
-                    e.isAuth -> throw e
-                    e.isRateLimit -> {
-                        val coolSec = (e.retryAfterSec ?: 20.0).coerceIn(2.0, 300.0)
-                        asrCoolUntil[model] = System.currentTimeMillis() + (coolSec * 1000).toLong()
-                    }
-                    e.isModelUnavailable -> asrDead += model
-                    e.httpCode in 400..499 -> throw e
-                    else -> {
-                        if (++failures >= 4) throw e
-                        delay(1500L * failures)
-                    }
-                }
-            } catch (e: IOException) {
-                lastError = e
-                if (++failures >= 4) throw e
-                _state.update { it.copy(notice = "Connection problem — retrying…") }
-                delay(2000L * failures)
-            }
-        }
-    }
-
     /** Vocabulary hint + the tail of what was just said, so Whisper keeps names and spelling consistent. */
     private fun whisperPrompt(s: AppSettings): String {
         // Whisper reads at most ~224 tokens of prompt: the latest words matter most, so they go last
@@ -832,16 +998,16 @@ class Engine(
         return "$hint $tail".trim()
     }
 
-    private suspend fun saveToTranscript(e: Entry) = withContext(Dispatchers.IO) {
-        runCatching {
-            val file = transcriptFile ?: File(app.filesDir, "transcripts").let { dir ->
-                dir.mkdirs()
-                File(dir, SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date(e.time)) + ".txt")
-            }.also { transcriptFile = it }
-            val t = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(e.time))
-            val lines = listOfNotNull(e.text, e.text2, e.source?.let { "(${e.lang ?: "Original"}) $it" }).joinToString("\n")
-            file.appendText("[$t]\n$lines\n\n")
-        }
+    /** The settings that matter for a report, without any keys. */
+    private fun describe(s: AppSettings): String = buildString {
+        append("speed ${s.pace.title} · from ${s.fromLanguage?.name ?: "auto"} · to ${s.targets.joinToString(" + ") { it.name }}")
+        append(" · mode ${s.talkType.title}")
+        append(" · translator ${if (s.claudeKey.isBlank()) "Groq" else "Claude ${s.claudeModel.title} → ${s.claudeModel.resolve(s.pace).title}"}")
+        append(" · mic ${s.micSource.short}${s.testedSource?.let { " (tested ${it.short})" } ?: ""}")
+        append(" · device ${if (s.inputDeviceId == 0) "auto" else s.inputDeviceId}")
+        append(" · sensitivity ${if (s.autoSensitivity) "auto" else s.sensitivity}")
+        append(" · phone processing ${if (s.phoneProcessing) "on" else "off"}")
+        append(" · groq ${s.modelList().joinToString(",")}")
     }
 
     // ---------------------------------------------------------------- helpers
@@ -855,11 +1021,12 @@ class Engine(
     private fun removeEntry(id: Long) = _state.update { st -> st.copy(entries = st.entries.filterNot { it.id == id }) }
 
     private fun friendly(e: Throwable): String = when {
-        e is GroqException && e.isAuth -> "Your Groq API key was rejected. Check it in Settings."
-        e is GroqException && e.isRateLimit -> "Groq's free limit was reached. Wait a minute and tap Retry."
-        e is GroqException -> "Groq error: ${e.message}"
-        e is UnknownHostException -> "No internet connection."
-        e is SocketTimeoutException -> "The connection timed out."
+        e is GroqException && e.isAuth -> "Groq key rejected"
+        e is GroqException && e.isRateLimit -> "Groq limit reached"
+        e is GroqException -> "Groq: ${e.message}"
+        e is UnknownHostException -> "No internet"
+        e is SocketTimeoutException -> "Timed out"
+        e is IOException && e.message.isNullOrBlank() -> "Connection problem"
         else -> e.message ?: e.javaClass.simpleName
     }
 
@@ -872,8 +1039,10 @@ class Engine(
         private const val CARRY_QUIET_MS = 3_000L
         /** …or once it has waited this long in any case. */
         private const val CARRY_MAX_WAIT_MS = 45_000L
-        /** Refresh the running summary of the talk after this many translated lines. */
+        /** Without Claude, refresh the running summary of the talk after this many translated lines. */
         private const val SUMMARY_EVERY = 4
+        /** With Claude, lines that leave its window are summarised this many at a time. */
+        private const val SUMMARY_CHUNK = 20
         /** With "Detect language", Whisper re-checks the language every this many chunks. */
         private const val RECHECK_EVERY = 4
         /** Soft voices are boosted up to this much; the limiter stops loud ones clipping. */
@@ -881,15 +1050,14 @@ class Engine(
         private const val CLIP_LEVEL = 32_000
         /** A mode that gives nothing but zeros for this long from the start is treated as not working. */
         private const val SILENT_SWITCH_MS = 4_000
-        /** Hints are re-evaluated every ~3 s. */
+        /** Hints are re-evaluated (and settings re-read) every ~3 s. */
         private const val HINT_WINDOW_CHUNKS = 100
+        /** A transcript last changed within this time is shown again when the app reopens. */
+        private const val RESTORE_WITHIN_MS = 60 * 60 * 1000L
+        private const val AUTOSAVE_MS = 1_500L
 
-        private const val NO_SOUND_HINT =
-            "The microphone gives no sound. Check that microphone access is on " +
-                "(quick settings → Microphone access) and that no call or recorder app is using it."
-        private const val SILENCED_HINT =
-            "Another app (a call or recorder) is using the microphone. Translation continues when it stops."
-        private const val TOO_LOUD_HINT =
-            "Too loud: the sound is distorting. Move the phone a little further from the loudspeaker."
+        private const val NO_SOUND_HINT = "No sound from the mic"
+        private const val SILENCED_HINT = "Mic in use by another app"
+        private const val TOO_LOUD_HINT = "Too loud · move the phone back"
     }
 }

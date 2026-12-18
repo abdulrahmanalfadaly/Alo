@@ -18,7 +18,7 @@ class Segment(
     val durationMs: Long get() = samples.size * 1000L / sampleRate
 }
 
-class SegmenterParams(
+data class SegmenterParams(
     /** null = automatic (adapts to the room and the speaker); otherwise 0..1, higher = quieter sounds count as speech. */
     val sensitivity: Float?,
     val minSegMs: Int,
@@ -54,9 +54,12 @@ class FrameStats(
  */
 class Segmenter(
     private val sampleRate: Int,
-    private val params: SegmenterParams,
+    params: SegmenterParams,
     private val onSegment: (Segment) -> Unit,
 ) {
+    /** Can be changed while listening (the Speed or sensitivity setting changed); applies from the next frame. */
+    @Volatile var params: SegmenterParams = params
+
     val frameSize = sampleRate * FRAME_MS / 1000
 
     /**
@@ -73,9 +76,9 @@ class Segmenter(
     // 90 Hz high-pass removes rumble, hum and handling noise that carry no speech.
     private val highPass = HighPass(sampleRate, 90f)
 
-    private val sens: Float? = params.sensitivity?.coerceIn(0f, 1f)
-    private val ratio = lerp(4.0f, 1.6f, sens ?: 0.65f)        // manual: how far above the noise floor speech must be
-    private val absMin = if (sens == null) AUTO_ABS_MIN else lerp(0.0025f, 0.0002f, sens) // never treat near-silence as speech
+    private val sens: Float? get() = params.sensitivity?.coerceIn(0f, 1f)
+    private val ratio: Float get() = lerp(4.0f, 1.6f, sens ?: 0.65f)        // manual: how far above the noise floor speech must be
+    private val absMin: Float get() = sens.let { if (it == null) AUTO_ABS_MIN else lerp(0.0025f, 0.0002f, it) } // never treat near-silence as speech
     private var noiseFloor = -1f
     private var voiceDb = Float.NaN
     private var voiceFrames = 0
@@ -99,9 +102,10 @@ class Segmenter(
         val rms = if (count > 0) sqrt(sumSq / count).toFloat() else 0f
 
         val floor = if (noiseFloor < 0f) rms else noiseFloor
-        val threshold = if (sens == null) autoThreshold(floor) else max(floor * ratio, absMin)
+        val manual = sens
+        val threshold = if (manual == null) autoThreshold(floor) else max(floor * ratio, absMin)
         val speech = noiseFloor >= 0f && rms > threshold
-        if (speech && sens == null) {
+        if (speech && manual == null) {
             // Learn the speaker's level from speech frames (~1 s of speech to adapt).
             voiceDb += (toDb(rms) - voiceDb) * VOICE_ADAPT
             voiceFrames++

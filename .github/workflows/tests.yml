@@ -1,0 +1,75 @@
+name: Tests
+
+# Runs the unit tests and renders the main screens on every push, and compares the screens with the
+# last successful run on main. Separate from the release workflow, so it never holds up a release.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      # v5 on purpose: v6 makes its caching part proprietary with separate terms of use.
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --console=plain
+      - name: Test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report
+          path: "**/build/reports/tests/"
+          if-no-files-found: ignore
+
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Render screens
+        env:
+          SCREENSHOTS: ${{ runner.temp }}/screens
+        run: |
+          mkdir -p "$SCREENSHOTS"
+          ./gradlew testDebugUnitTest --tests 'com.jum3a.livetranslate.ui.ScreensTest' --console=plain
+      - name: Screens from the last successful run on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN=$(gh run list --workflow tests.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$RUN" ]; then
+            gh run download "$RUN" --name screenshots --dir "$RUNNER_TEMP/previous" || echo "No screens saved in run $RUN"
+          fi
+      - name: Compare
+        run: |
+          pip install --quiet pillow
+          python3 scripts/compare_screens.py "$RUNNER_TEMP/previous" "$RUNNER_TEMP/screens" "$RUNNER_TEMP/diff" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/screens
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-diffs
+          path: ${{ runner.temp }}/diff
+          if-no-files-found: ignore

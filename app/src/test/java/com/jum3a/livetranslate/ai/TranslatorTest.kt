@@ -193,7 +193,7 @@ class TranslatorTest {
         val fresh = mutableListOf<String>()
         val efforts = mutableListOf<String>()
         var calls = 0
-        override suspend fun complete(apiKey: String, model: String, system: String, cached: List<String>, fresh: String, effort: String): ClaudeBackend.Reply {
+        override suspend fun complete(apiKey: String, model: String, system: String, cached: List<String>, fresh: String, effort: String, timeoutMs: Long): ClaudeBackend.Reply {
             calls++
             systems += system
             efforts += effort

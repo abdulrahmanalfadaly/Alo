@@ -1,8 +1,8 @@
 import java.util.Properties
 
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.plugin.compose")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
 }
 
 // Signing: CI passes the keystore through environment variables; local builds read keystore.properties.
@@ -20,6 +20,8 @@ val appVersion = System.getenv("APP_VERSION")?.takeIf { it.isNotBlank() } ?: (fi
 val updateRepo = System.getenv("GITHUB_REPOSITORY")
     ?: (findProperty("updateRepo") as String?)
     ?: "abdulrahmanalfadaly/jum3a-translator"
+// Private repository where the app uploads its session and crash reports (with the user's own token).
+val diagRepo = (findProperty("diagRepo") as String?) ?: "abdulrahmanalfadaly/alo-diagnostics"
 
 android {
     namespace = "com.jum3a.livetranslate"
@@ -32,6 +34,7 @@ android {
         versionCode = buildNumber
         versionName = appVersion
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
+        buildConfigField("String", "DIAG_REPO", "\"$diagRepo\"")
     }
 
     signingConfigs {
@@ -73,31 +76,31 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2026.03.01")
+    val composeBom = platform(libs.compose.bom)
     implementation(composeBom)
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    implementation(libs.compose.ui)
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.ui.tooling.preview)
+    debugImplementation(libs.compose.ui.tooling)
 
-    implementation("androidx.core:core-ktx:1.17.0")
-    implementation("androidx.activity:activity-compose:1.12.4")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
 
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation(libs.kotlinx.coroutines.android)
     // HTTP for Groq, Claude and updates (Claude is called directly: no SDK, keeps the app small).
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(libs.okhttp)
 
-    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.junit)
     testImplementation(composeBom)
-    testImplementation("androidx.compose.ui:ui-test-junit4")
-    debugImplementation("androidx.compose.ui:ui-test-manifest")
-    testImplementation("org.robolectric:robolectric:4.18.1")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
     // Real org.json for unit tests (Android's copy is only a stub off-device).
-    testImplementation("org.json:json:20240303")
+    testImplementation(libs.json)
 }
 
 // The live translation test (only runs when GROQ_API_KEY is set) prints its translations.
