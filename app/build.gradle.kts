@@ -115,7 +115,3 @@ tasks.withType<Test>().configureEach {
         systemProperty("roborazzi.test.record", "true")
     }
 }
-
-if (System.getenv("TRIAL_NOMAP") == "1") {
-    composeCompiler { includeComposeMappingFile = false }
-}
