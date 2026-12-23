@@ -46,6 +46,9 @@ interface ClaudeBackend {
     /** Checks the key without spending tokens (lists the models). */
     suspend fun checkKey(apiKey: String)
 
+    /** Opens the connection ahead of the first request, so it doesn't wait for the handshake. Best effort. */
+    suspend fun warm() {}
+
     data class Reply(
         val text: String,
         val inputTokens: Long = 0,
@@ -183,6 +186,10 @@ class ClaudeClient(private val http: OkHttpClient) : ClaudeBackend {
     private fun StreamReader?.billedOrUnknown(spent: Spent) {
         val partial = this?.spent(spent.model, cutOff = true).orEmpty()
         if (partial.isEmpty()) spent.unknown() else spent.add(partial)
+    }
+
+    override suspend fun warm() = withContext(Dispatchers.IO) {
+        warmUp(http, "$BASE/models")
     }
 
     override suspend fun checkKey(apiKey: String) = withContext(Dispatchers.IO) {

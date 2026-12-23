@@ -149,8 +149,8 @@ class Engine(
     private val app: Context,
     private val settings: SettingsStore,
     chat: ChatBackend,
-    speech: SpeechToText,
-    claude: ClaudeBackend? = null,
+    private val speech: SpeechToText,
+    private val claude: ClaudeBackend? = null,
     private val diag: Diagnostics,
     private val usage: UsageMeter,
     private val store: TranscriptStore,
@@ -220,6 +220,9 @@ class Engine(
         val started = System.currentTimeMillis()
         diag.log("session", "start · ${describe(s)}")
         _state.update { it.copy(running = true, error = null, notice = null, micHint = null, micInfo = "Starting…") }
+        // The first piece is ready only after a pause in the speech; by then the connections are open.
+        scope.launch(Dispatchers.IO) { speech.warm() }
+        if (s.claudeKey.isNotBlank()) scope.launch(Dispatchers.IO) { claude?.warm() }
         captureJob = scope.launch(Dispatchers.IO) {
             try {
                 capture(started)

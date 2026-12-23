@@ -78,6 +78,20 @@ interface ChatBackend {
 interface SpeechToText {
     /** [audio] is a WAV or M4A file; [fileName] says which ("speech.wav", "speech.m4a"). */
     suspend fun transcribe(apiKey: String, audio: ByteArray, fileName: String, model: String, language: String?, prompt: String?): AsrResult
+
+    /** Opens the connection ahead of the first request, so it doesn't wait for the handshake. Best effort. */
+    suspend fun warm() {}
+}
+
+/**
+ * A request without a key: the server refuses it at once, but the connection (DNS, TCP, TLS) stays
+ * open in OkHttp's pool and the first real request of a session reuses it. Errors are ignored.
+ */
+internal fun warmUp(http: OkHttpClient, url: String) {
+    runCatching {
+        http.newBuilder().callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build()
+            .newCall(Request.Builder().url(url).head().build()).execute().close()
+    }
 }
 
 /** Minimal client for Groq's OpenAI-compatible API (free tier at console.groq.com). */
@@ -87,6 +101,10 @@ class GroqClient(private val http: OkHttpClient) : ChatBackend, SpeechToText {
 
     /** Called with Groq's rate-limit headers after every answer (requests left today, tokens left this minute). */
     var onLimit: ((model: String, limit: GroqLimit) -> Unit)? = null
+
+    override suspend fun warm() = withContext(Dispatchers.IO) {
+        warmUp(http, "$base/models")
+    }
 
     override suspend fun transcribe(
         apiKey: String,
