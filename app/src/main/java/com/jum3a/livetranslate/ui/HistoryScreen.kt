@@ -8,6 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -131,9 +135,12 @@ fun HistoryScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun SessionList(sessions: List<SessionInfo>?, padding: PaddingValues, onOpen: (SessionInfo) -> Unit) {
+private fun SessionList(all: List<SessionInfo>?, padding: PaddingValues, onOpen: (SessionInfo) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    if (sessions != null && sessions.isEmpty()) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val q = query.trim().lowercase()
+    val sessions = if (q.isEmpty()) all else all?.filter { q in it.searchable || q in it.preview.lowercase() }
+    if (all != null && all.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = androidx.compose.ui.Alignment.Center) {
             Text("No transcripts yet", color = colors.onSurfaceVariant)
         }
@@ -144,6 +151,31 @@ private fun SessionList(sessions: List<SessionInfo>?, padding: PaddingValues, on
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item(key = "search") {
+            TextField(
+                value = query,
+                onValueChange = { query = it.take(80) },
+                placeholder = { Text("Search meetings, talks and conversations") },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search") }
+                },
+                singleLine = true,
+                shape = CircleShape,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = colors.surfaceContainerHigh,
+                    unfocusedContainerColor = colors.surfaceContainerHigh,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            )
+        }
+        if (q.isNotEmpty() && sessions.isNullOrEmpty()) {
+            item(key = "none") {
+                Text("Nothing found for \"${query.trim()}\"", color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp, top = 12.dp))
+            }
+        }
         items(sessions.orEmpty(), key = { it.file.path }) { info ->
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -224,7 +256,37 @@ private fun SessionView(store: TranscriptStore, info: SessionInfo, padding: Padd
                 }
             }
         }
-        record?.takeIf { !it.conversation }?.let { r ->
+        record?.takeIf { it.meeting }?.let { r ->
+            r.summary?.let { notes ->
+                item {
+                    Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text("Meeting notes", style = MaterialTheme.typography.labelMedium, color = Gold)
+                            Spacer(Modifier.height(6.dp))
+                            Text(notesText(notes), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+            items(r.entries.filter { it.hasTranslation || it.source != null }, key = { it.id }) { e ->
+                Column {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        if (e.bookmark) Text("★  ", style = MaterialTheme.typography.labelMedium, color = Gold)
+                        Text(r.speakerName(e.voiceTag), style = MaterialTheme.typography.labelMedium, color = speakerColor(e.voiceTag))
+                        Text(
+                            listOfNotNull(e.lang, time.format(Date(e.time))).joinToString("  ·  ", prefix = "  ·  "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    e.text?.let { Text(it, fontSize = (19 * settings.fontScale).sp, lineHeight = (28 * settings.fontScale).sp) }
+                    e.text2?.let { Text("→ $it", fontSize = (15 * settings.fontScale).sp, color = Gold.copy(alpha = 0.9f)) }
+                    e.source?.takeIf { it != e.text }?.let { Text(it, fontSize = (14 * settings.fontScale).sp, color = colors.onSurfaceVariant) }
+                }
+            }
+        }
+        record?.takeIf { !it.conversation && !it.meeting }?.let { r ->
             items(r.entries.filter { it.hasTranslation || it.source != null }, key = { it.id }) { e ->
                 Column {
                     Text(

@@ -210,19 +210,26 @@ internal class LiveListening(
         val conversation = s.conversation
         val cut = cutFor(s)
         transcript.cut = cut
-        transcript.splitOnSpeaker = conversation
+        transcript.splitOnSpeaker = s.manyVoices
         val gen = ++generation
         samplesSent = 0
         samplesBilled = 0
         val config = if (conversation) {
             SonioxClient.config(listOfNotNull(s.mine.code, s.theirs?.code), s.notes, cut.endpointMs, speakers = true)
+        } else if (s.meeting) {
+            // Meeting: anyone may speak any language; the user's and the room's are the likeliest.
+            SonioxClient.config(listOfNotNull(s.toLanguage.code, s.fromLanguage?.code).distinct(), s.terms, cut.endpointMs, speakers = true)
         } else {
             SonioxClient.config(s.fromLanguage?.code, s.notes, cut.endpointMs)
         }
         diag.log(
             "live",
             "connecting · ${SonioxClient.MODEL} · " +
-                if (conversation) "conversation ${s.mine.code}+${s.theirs?.code}" else s.fromLanguage?.code ?: "any language",
+                when {
+                    conversation -> "conversation ${s.mine.code}+${s.theirs?.code}"
+                    s.meeting -> "meeting ${s.toLanguage.code}+${s.fromLanguage?.code ?: "any"}"
+                    else -> s.fromLanguage?.code ?: "any language"
+                },
         )
         stream = client.open(
             s.sonioxKey, config,
@@ -270,10 +277,13 @@ internal class LiveListening(
         val side = sideOf?.invoke(transcript.language, transcript.speaker)
         if (liveId == 0L || board.find(liveId) == null) {
             liveId = board.ids.incrementAndGet()
-            val e = Entry(liveId, start, 0, source = text, status = EntryStatus.TRANSCRIBING, timing = LineTiming(spokenEnd = 0), speaker = side)
+            val e = Entry(
+                liveId, start, 0, source = text, status = EntryStatus.TRANSCRIBING, timing = LineTiming(spokenEnd = 0),
+                speaker = side, voiceTag = transcript.speaker,
+            )
             board.set { it.copy(entries = it.entries + e) }
         } else {
-            board.update(liveId) { it.copy(source = text, time = start, speaker = side ?: it.speaker) }
+            board.update(liveId) { it.copy(source = text, time = start, speaker = side ?: it.speaker, voiceTag = transcript.speaker ?: it.voiceTag) }
         }
     }
 
@@ -281,7 +291,7 @@ internal class LiveListening(
         val now = System.currentTimeMillis()
         val spokenEnd = (streamWall + line.endMs).coerceAtMost(now)
         val audioMs = line.endMs - line.startMs
-        val conversation = settings.value.conversation
+        val conversation = settings.value.manyVoices
         val lang = when {
             conversation -> Languages.find(line.language)?.name ?: line.language
             settings.value.fromLanguage == null -> Languages.find(line.language)?.name

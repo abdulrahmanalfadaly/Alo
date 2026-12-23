@@ -11,6 +11,9 @@ import com.jum3a.livetranslate.session.EngineState
 import com.jum3a.livetranslate.session.Entry
 import com.jum3a.livetranslate.session.EntryStatus
 import com.jum3a.livetranslate.session.Meter
+import com.jum3a.livetranslate.session.SIDE_MINE
+import com.jum3a.livetranslate.session.SIDE_THEIRS
+import com.jum3a.livetranslate.settings.AppMode
 import com.jum3a.livetranslate.settings.AppSettings
 import com.jum3a.livetranslate.update.Release
 import com.jum3a.livetranslate.update.UpdateState
@@ -91,5 +94,48 @@ class ScreensTest {
         }
         compose.mainClock.advanceTimeBy(2_000)
         captureScreenRoboImage("$out/6_language_sheet.png")
+    }
+
+    private val talking = EngineState(
+        running = true,
+        liveSide = SIDE_THEIRS,
+        entries = listOf(
+            Entry(1, now - 60_000, 2_000, source = "Hi! I'm translating this conversation. Just speak normally.",
+                text = "Hai! Saya menterjemah perbualan ini. Cakap seperti biasa.", status = EntryStatus.DONE, speaker = SIDE_MINE),
+            Entry(2, now - 40_000, 3_000, asr = "Berapa harga untuk tukar tayar depan?", source = "Berapa harga untuk tukar tayar depan?",
+                text = "How much to change the front tyres?", status = EntryStatus.DONE, speaker = SIDE_THEIRS),
+            Entry(3, now - 20_000, 3_000, asr = "About 180 ringgit for both, ready by 5 pm.", source = "About 180 ringgit for both, ready by 5 pm.",
+                text = "Lebih kurang 180 ringgit untuk kedua-dua, siap pukul 5 petang.", keys = "RM 180 · 5 pm", status = EntryStatus.DONE, speaker = SIDE_MINE),
+            Entry(4, now - 2_000, 1_000, source = "Okay, boleh", status = EntryStatus.TRANSCRIBING, speaker = SIDE_THEIRS),
+        ),
+    )
+
+    @Test fun conversation() = shot("7_conversation") {
+        HomeContent(talking, hearing, keyed.copy(mode = AppMode.CONVERSATION, convMine = "en", convTheirs = "ms"), UpdateState.Idle, HomeActions())
+    }
+
+    private val meeting = EngineState(
+        running = true,
+        speakerNames = mapOf("1" to "Aisyah"),
+        entries = listOf(
+            Entry(1, now - 90_000, 4_000, asr = "Kita perlu siapkan laporan ini sebelum Jumaat.", source = "Kita perlu siapkan laporan ini sebelum Jumaat.",
+                text = "We need to finish this report before Friday.", lang = "Malay", status = EntryStatus.DONE, voiceTag = "1", bookmark = true),
+            Entry(2, now - 60_000, 4_000, asr = "I can take the budget part.", source = "I can take the budget part.",
+                text = "I can take the budget part.", lang = "English", status = EntryStatus.DONE, voiceTag = "2"),
+            Entry(3, now - 30_000, 4_000, asr = "Saya akan hantar data jualan petang ini.", source = "Saya akan hantar data jualan petang ini.",
+                text = "I'll send the sales data this afternoon.", lang = "Malay", status = EntryStatus.DONE, voiceTag = "3"),
+            Entry(4, now - 2_000, 1_000, source = "Bagus, jadi", status = EntryStatus.TRANSCRIBING, voiceTag = "1"),
+        ),
+    )
+
+    @Test fun meeting() = shot("8_meeting") {
+        HomeContent(meeting, hearing, keyed.copy(mode = AppMode.MEETING, to = "en", glossary = "Kenanga\nPO = purchase order"), UpdateState.Idle, HomeActions())
+    }
+
+    @Test fun meetingNotes() = shot("9_meeting_notes") {
+        HomeContent(
+            meeting.copy(running = false, entries = meeting.entries.dropLast(1), summary = "Summary\n• The report is due Friday.\n\nDecisions\n• Finish before Friday.\n\nAction items\n• Speaker 2: the budget part\n• Speaker 3: sales data this afternoon"),
+            Meter(), keyed.copy(mode = AppMode.MEETING, to = "en"), UpdateState.Idle, HomeActions(),
+        )
     }
 }

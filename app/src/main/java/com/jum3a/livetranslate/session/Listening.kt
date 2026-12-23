@@ -101,8 +101,8 @@ internal class Listening(
             recognizer.awaitModel()
             val batch = mutableListOf(first)
             var samples = audio[first]?.size ?: 0
-            // Conversation: each turn is someone's own; joining two would mix two people's words.
-            while (!settings.value.conversation) {
+            // Conversation and Meeting: each turn is someone's own; joining two would mix people's words.
+            while (!settings.value.manyVoices) {
                 val id = asrQueue.tryReceive().getOrNull() ?: break
                 val pcm = audio[id]
                 if (pcm == null || board.find(id) == null) {
@@ -132,11 +132,11 @@ internal class Listening(
             val pcm = joinAudio(batch.mapNotNull { audio[it] })
             // Conversation: two languages, so Whisper detects each turn's language afresh, with only the
             // listener's notes as a hint (the other person's last words would pull it to their language).
-            val conversation = s.conversation
+            val conversation = s.manyVoices
             val asrLanguage = if (conversation) null else s.fromLanguage?.code ?: autoLanguage()
             // While the language is still being detected, the previous words (maybe in another
             // language) would push Whisper to write in that language: e.g. Malay speech written in English.
-            val prompt = if (conversation) s.notes.trim().take(560) else whisperPrompt(s, withPrevious = asrLanguage != null)
+            val prompt = if (conversation) s.terms.take(560) else whisperPrompt(s, withPrevious = asrLanguage != null)
             val result = recognizer.transcribe(s.apiKey, pcm, AudioCapture.SAMPLE_RATE, prompt, asrLanguage)
             val asrEnd = System.currentTimeMillis()
             batch.forEach { audio.remove(it) }

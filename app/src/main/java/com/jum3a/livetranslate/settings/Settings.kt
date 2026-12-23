@@ -18,10 +18,11 @@ enum class MicSource(val title: String, val short: String) {
     CALL("Call mode", "Call mic"),
 }
 
-/** What the app is for right now: following one speaker, or interpreting between two people. */
+/** What the app is for right now: following one speaker, interpreting between two people, or a meeting around a table. */
 enum class AppMode(val title: String) {
     LISTEN("Listen"),
     CONVERSATION("Conversation"),
+    MEETING("Meeting"),
 }
 
 /**
@@ -154,6 +155,12 @@ data class AppSettings(
     val echoChecked: Boolean = false,
     /** The echo check found that the phone cancels its own voice, so the mic can stay on while it speaks. */
     val echoCancels: Boolean = false,
+    /** Meeting: other people's lines are read to the user, translated (best with earphones). Off: silent. */
+    val meetingReadAloud: Boolean = false,
+    /** Meeting: the user's own words are said aloud to the room, in the room's language. */
+    val meetingSpeakMine: Boolean = false,
+    /** Meeting: names and jargon, one per line ("term" or "term = how to say it"). */
+    val glossary: String = "",
 ) {
     fun modelList(): List<String> =
         translationModels.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
@@ -177,6 +184,14 @@ data class AppSettings(
     val theirs: Language? get() = Languages.find(convTheirs)?.takeIf { it != mine }
 
     val conversation: Boolean get() = mode == AppMode.CONVERSATION
+
+    val meeting: Boolean get() = mode == AppMode.MEETING
+
+    /** Several people who may speak different languages: no language lock, speakers told apart. */
+    val manyVoices: Boolean get() = conversation || meeting
+
+    /** Names and terms for recognition and translation: the notes, plus the glossary in a meeting. */
+    val terms: String get() = listOf(notes.trim(), if (meeting) glossary.trim() else "").filter { it.isNotEmpty() }.joinToString("\n")
 
     /** Context for the translator: the mode's line plus anything the listener noted. */
     val topic: String
@@ -272,6 +287,9 @@ class SettingsStore(context: Context, private val cipher: KeyCipher = KeystoreCi
             swapHalves = prefs.getBoolean("swapHalves", d.swapHalves),
             echoChecked = prefs.getBoolean("echoChecked", d.echoChecked),
             echoCancels = prefs.getBoolean("echoCancels", d.echoCancels),
+            meetingReadAloud = prefs.getBoolean("meetingReadAloud", d.meetingReadAloud),
+            meetingSpeakMine = prefs.getBoolean("meetingSpeakMine", d.meetingSpeakMine),
+            glossary = prefs.getString("glossary", d.glossary) ?: d.glossary,
         )
     }
 
@@ -316,5 +334,8 @@ class SettingsStore(context: Context, private val cipher: KeyCipher = KeystoreCi
         putBoolean("swapHalves", s.swapHalves)
         putBoolean("echoChecked", s.echoChecked)
         putBoolean("echoCancels", s.echoCancels)
+        putBoolean("meetingReadAloud", s.meetingReadAloud)
+        putBoolean("meetingSpeakMine", s.meetingSpeakMine)
+        putString("glossary", s.glossary)
     }
 }

@@ -151,6 +151,15 @@ class HomeActions(
     val onSwapHalves: () -> Unit = {},
     val onToggleVoice: () -> Unit = {},
     val onConversationLanguage: (Int, String) -> Unit = { _, _ -> },
+    // Meeting
+    val onBookmark: (Long) -> Unit = {},
+    val onRenameSpeaker: (String, String) -> Unit = { _, _ -> },
+    val onCatchUp: () -> Unit = {},
+    val onDismissCatchUp: () -> Unit = {},
+    val onSummarize: () -> Unit = {},
+    val onGlossary: (String) -> Unit = {},
+    /** Read translations to me, say my words to the room: null leaves one as it is. */
+    val onMeetingSound: (Boolean?, Boolean?) -> Unit = { _, _ -> },
 )
 
 @Composable
@@ -271,6 +280,16 @@ fun MainScreen(onOpenSettings: () -> Unit, onOpenHistory: () -> Unit = {}) {
             onConversationLanguage = { side, code ->
                 Graph.settings.update { if (side == SIDE_MINE) it.copy(convMine = code) else it.copy(convTheirs = code) }
             },
+            onBookmark = engine::bookmark,
+            onRenameSpeaker = engine::renameSpeaker,
+            onCatchUp = engine::catchUp,
+            onDismissCatchUp = engine::dismissCatchUp,
+            onSummarize = engine::summarizeMeeting,
+            onGlossary = { g -> Graph.settings.update { it.copy(glossary = g.trim()) } },
+            onMeetingSound = { readAloud, speakMine ->
+                Graph.settings.update { it.copy(meetingReadAloud = readAloud ?: it.meetingReadAloud, meetingSpeakMine = speakMine ?: it.meetingSpeakMine) }
+                if (readAloud == false || speakMine == false) engine.interrupt()
+            },
         ),
         micDenied = micDenied,
         crashReport = crash != null,
@@ -331,6 +350,13 @@ fun HomeContent(
                                         onClick = { menu = false; actions.onSaveConversation() },
                                     )
                                 }
+                                if (settings.meeting && !state.running && state.entries.any { it.status == EntryStatus.DONE } && !state.summarizing) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (state.summary == null) "Write meeting notes" else "Write the notes again") },
+                                        leadingIcon = { Icon(painterResource(R.drawable.ic_history), contentDescription = null) },
+                                        onClick = { menu = false; actions.onSummarize() },
+                                    )
+                                }
                                 if (state.entries.isNotEmpty()) {
                                     DropdownMenuItem(
                                         text = { Text("Share") },
@@ -370,6 +396,8 @@ fun HomeContent(
                         "Saving with a summary…".takeIf { state.saving },
                     ).firstOrNull()
                     ConversationContent(state, meter, settings, actions, notice, Modifier.weight(1f))
+                } else if (settings.meeting) {
+                    MeetingContent(state, settings, actions, Modifier.weight(1f))
                 } else {
                     Transcript(state, settings, actions.onRetry, Modifier.weight(1f))
                 }

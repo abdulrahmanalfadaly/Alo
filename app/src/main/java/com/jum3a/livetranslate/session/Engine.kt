@@ -4,6 +4,7 @@ import android.content.Context
 import com.jum3a.livetranslate.ai.ChatBackend
 import com.jum3a.livetranslate.ai.ClaudeBackend
 import com.jum3a.livetranslate.ai.ConversationInterpreter
+import com.jum3a.livetranslate.ai.MeetingInterpreter
 import com.jum3a.livetranslate.ai.LiveSpeech
 import com.jum3a.livetranslate.ai.SpeechToText
 import com.jum3a.livetranslate.ai.Translator
@@ -88,8 +89,10 @@ data class Entry(
     val note: String? = null,
     /** Conversation: the interpreter asks the speaker to say it again ([text] is in the speaker's language). */
     val ask: Boolean = false,
-    /** Conversation: the voice Soniox heard it in ("1", "2"…), to tell the two people apart. Not saved. */
+    /** The voice Soniox heard it in ("1", "2"…): tells the two people apart (Conversation), names the speaker (Meeting). */
     val voiceTag: String? = null,
+    /** Meeting: bookmarked as a key moment. */
+    val bookmark: Boolean = false,
 ) {
     val hasTranslation: Boolean get() = !text.isNullOrBlank() || !text2.isNullOrBlank()
     val pending: Boolean
@@ -136,6 +139,14 @@ data class EngineState(
     val askSave: Boolean = false,
     /** Conversation: the conversation is being saved (its summary is being written). */
     val saving: Boolean = false,
+    /** Meeting: names given to the voices (Soniox's tag → name). */
+    val speakerNames: Map<String, String> = emptyMap(),
+    /** Meeting: "What did I miss", the last few minutes in short; [catchingUp] while it is written. */
+    val catchUp: String? = null,
+    val catchingUp: Boolean = false,
+    /** Meeting: the notes at the end (summary, decisions, action items); [summarizing] while they are written. */
+    val summary: String? = null,
+    val summarizing: Boolean = false,
 )
 
 /**
@@ -176,10 +187,21 @@ class Engine(
     private val interpreter = ConversationInterpreter(chat, claude).also { it.onUsage = { c -> recordUsage(c) } }
     private lateinit var conversation: ConversationSession
     private val interpreting = Interpreting(settings, diag, board, interpreter, voice) { conversation.echoHeard() }
+    /** Meeting: each line translated for the user, with its speaker. */
+    private val meetingInterpreter = MeetingInterpreter(chat, claude).also { it.onUsage = { c -> recordUsage(c) } }
+    private val meeting = Meeting(settings, diag, board, meetingInterpreter, voice, scope)
 
-    /** A line was heard: Listen translates it for the listener, Conversation interprets it for the other person. */
+    /**
+     * A line was heard: Listen translates it for the listener, Conversation interprets it for the
+     * other person, Meeting translates it for the user with its speaker.
+     */
     private fun heard(id: Long) {
-        if (settings.value.conversation) interpreting.add(id) else translating.add(id)
+        val s = settings.value
+        when {
+            s.conversation -> interpreting.add(id)
+            s.meeting -> meeting.add(id)
+            else -> translating.add(id)
+        }
     }
 
     private val listening = Listening(settings, diag, board, recognizer) { id -> heard(id) }
@@ -213,14 +235,20 @@ class Engine(
 
     private var captureJob: Job? = null
 
-    /** The transcript as last saved, to save only when it changed. */
-    @Volatile private var savedEntries: List<Entry>? = null
+    /** The transcript as last saved (lines, speaker names, meeting notes), to save only when it changed. */
+    @Volatile private var savedKey: Triple<List<Entry>, Map<String, String>, String?>? = null
+
+    private fun meetingRecord(st: EngineState) = SessionRecord(
+        st.sessionStarted, System.currentTimeMillis(), st.entries.filter { !it.pending },
+        meeting = true, mine = settings.value.toLanguage.name, speakers = st.speakerNames, summary = st.summary,
+    )
 
     init {
         restore()
         scope.launch { listening.run() }
         scope.launch { translating.run() }
         scope.launch { interpreting.run() }
+        scope.launch { meeting.run() }
         scope.launch { autosave() }
     }
 
@@ -246,10 +274,12 @@ class Engine(
         liveThisRun = s.useSoniox && live != null
         if (liveThisRun) live?.start()
         val conversing = s.conversation
+        val inMeeting = s.meeting
         if (conversing) {
             board.set { it.copy(askSave = false) }
             conversation.start()
         }
+        if (inMeeting) meeting.start()
         captureJob = scope.launch(Dispatchers.IO) {
             try {
                 microphone.run(started)
@@ -257,6 +287,7 @@ class Engine(
                 if (liveThisRun) live?.stop()
                 liveThisRun = false
                 if (conversing) conversation.ended()
+                if (inMeeting) meeting.ended()
                 onRunEnded(started)
             }
         }
@@ -279,12 +310,17 @@ class Engine(
         diag.log("session", "cleared")
         val now = System.currentTimeMillis()
         store.markCleared(now)
-        board.set { it.copy(entries = emptyList(), notice = null, sessionStarted = now, askSave = false) }
+        board.set {
+            it.copy(
+                entries = emptyList(), notice = null, sessionStarted = now, askSave = false,
+                speakerNames = emptyMap(), catchUp = null, summary = null,
+            )
+        }
     }
 
     // ---------------------------------------------------------------- conversation
 
-    /** Listen or Conversation. The screen starts empty in the new mode (a talk is already in History). */
+    /** Listen, Conversation or Meeting. The screen starts empty in the new mode (a talk or a meeting is already in History). */
     fun setMode(mode: AppMode) {
         if (isRunning || settings.value.mode == mode) return
         if (board.value.entries.isNotEmpty()) clear()
@@ -320,12 +356,36 @@ class Engine(
         when {
             e.asr != null -> {
                 board.update(id) { it.copy(status = EntryStatus.TRANSLATING, error = null) }
-                if (settings.value.conversation) interpreting.retry(id) else translating.retry(id)
+                val s = settings.value
+                when {
+                    s.conversation -> interpreting.retry(id)
+                    s.meeting -> meeting.retry(id)
+                    else -> translating.retry(id)
+                }
             }
             listening.retry(id) -> board.update(id) { it.copy(status = EntryStatus.QUEUED, error = null) }
             else -> board.remove(id)
         }
     }
+
+    // ---------------------------------------------------------------- meeting
+
+    /** A tapped star: the line is (or no longer is) a key moment. */
+    fun bookmark(id: Long) = meeting.bookmark(id)
+
+    /** The user named a voice ("Speaker 2" → "Aisyah"); empty goes back to the number. */
+    fun renameSpeaker(tag: String, name: String) = meeting.rename(tag, name)
+
+    /** "What did I miss": the last few minutes in short. */
+    fun catchUp() = meeting.catchUp()
+
+    fun dismissCatchUp() = meeting.dismissCatchUp()
+
+    /** The meeting notes (summary, decisions, action items), written again. */
+    fun summarizeMeeting() = meeting.summarize()
+
+    /** What a voice is called on screen. */
+    fun speakerLabel(tag: String?, names: Map<String, String>) = meeting.label(tag, names)
 
     /** A finished piece of speech from the microphone (tests call it directly). */
     internal fun onSegment(seg: Segment, startWall: Long) = listening.onSegment(seg, startWall)
@@ -343,6 +403,7 @@ class Engine(
     fun exportText(): String {
         val st = board.value
         val s = settings.value
+        if (s.meeting) return TranscriptStore.text(meetingRecord(st))
         if (!s.conversation) return TranscriptStore.text(st.entries, st.sessionStarted)
         return TranscriptStore.text(SessionRecord(st.sessionStarted, System.currentTimeMillis(), st.entries, true, s.mine.name, s.theirs?.name))
     }
@@ -366,15 +427,17 @@ class Engine(
 
     /** Brings back the transcript if the app was closed or killed in the middle of it. */
     private fun restore() {
-        // A conversation is kept only if it is saved at the end; a talk comes back only in Listen.
-        if (settings.value.conversation) return
-        val r = runCatching { store.latest(RESTORE_WITHIN_MS) }.getOrNull()?.takeIf { !it.conversation } ?: return
+        // A conversation is kept only if it is saved at the end; a talk comes back in Listen, a meeting in Meeting.
+        val s = settings.value
+        if (s.conversation) return
+        val r = runCatching { store.latest(RESTORE_WITHIN_MS) }.getOrNull()
+            ?.takeIf { !it.conversation && it.meeting == s.meeting } ?: return
         val kept = r.entries.filter { !it.pending && (it.hasTranslation || it.source != null) }
         if (kept.isEmpty()) return
         board.ids.set(kept.maxOf { it.id })
         translating.restoredUpTo(board.ids.get())
-        savedEntries = kept
-        board.set { EngineState(entries = kept, sessionStarted = r.started) }
+        savedKey = Triple(kept, r.speakers, r.summary)
+        board.set { EngineState(entries = kept, sessionStarted = r.started, speakerNames = r.speakers, summary = r.summary) }
         diag.log("session", "restored ${kept.size} lines")
     }
 
@@ -385,10 +448,12 @@ class Engine(
             if (settings.value.conversation) continue
             val st = board.value
             val kept = st.entries.filter { !it.pending }
-            if (kept == savedEntries || kept.none { it.hasTranslation }) continue
-            savedEntries = kept
+            val key = Triple(kept, st.speakerNames, st.summary)
+            if (key == savedKey || kept.none { it.hasTranslation }) continue
+            savedKey = key
+            val record = if (settings.value.meeting) meetingRecord(st) else SessionRecord(st.sessionStarted, System.currentTimeMillis(), kept)
             withContext(Dispatchers.IO) {
-                runCatching { store.save(SessionRecord(st.sessionStarted, System.currentTimeMillis(), kept)) }
+                runCatching { store.save(record) }
                     .onFailure { diag.log("store", "save failed: ${it.message}") }
             }
         }
@@ -426,6 +491,10 @@ class Engine(
         append(" · phone processing ${if (s.phoneProcessing) "on" else "off"}")
         append(" · groq ${s.modelList().joinToString(",")}")
         append(" · listening ${if (s.useSoniox) "live (Soniox)" else "Whisper"}")
+        if (s.meeting) {
+            append(" · MEETING to ${s.toLanguage.name} · room ${s.fromLanguage?.name ?: "auto"}")
+            append(" · read aloud ${if (s.meetingReadAloud) "on" else "off"} · my words aloud ${if (s.meetingSpeakMine) "on" else "off"}")
+        }
         if (s.conversation) {
             append(" · CONVERSATION ${s.mine.name} + ${s.theirs?.name ?: "?"}")
             append(" · voice ${if (s.speakAloud) "on" else "off"} · cut-in ${if (s.autoCutIn) "auto" else "tap"}")

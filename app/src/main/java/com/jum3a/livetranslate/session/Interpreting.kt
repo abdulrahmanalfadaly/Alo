@@ -16,7 +16,8 @@ internal object Sides {
     /** Languages speech recognition often mixes up: a guess of one counts as the other. */
     private val CLOSE = listOf(setOf("ms", "id"), setOf("hi", "ur"), setOf("sr", "hr", "bs"), setOf("no", "nb", "nn", "da"))
 
-    private fun same(a: String, b: String) = a == b || CLOSE.any { a in it && b in it }
+    /** The same language, or two that speech recognition often mixes up. */
+    fun same(a: String, b: String) = a == b || CLOSE.any { a in it && b in it }
 
     /** The side whose language [code] is (or is close to), or null if it is neither or both. */
     fun ofLanguage(code: String?, mine: Language, theirs: Language): Int? {

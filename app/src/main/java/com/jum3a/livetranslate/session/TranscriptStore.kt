@@ -17,9 +17,16 @@ data class SessionRecord(
     /** Conversation: the owner's and the other person's language names. */
     val mine: String? = null,
     val theirs: String? = null,
-    /** Conversation: a short summary, in both languages. */
+    /** Conversation: a short summary, in both languages. Meeting: the notes (summary, decisions, action items). */
     val summary: String? = null,
-)
+    /** A meeting around a table (lines have speakers, [mine] is the user's language). */
+    val meeting: Boolean = false,
+    /** Meeting: names given to the voices (Soniox's tag → name). */
+    val speakers: Map<String, String> = emptyMap(),
+) {
+    /** What a voice is called in this meeting. */
+    fun speakerName(tag: String?): String = tag?.let { speakers[it] ?: "Speaker $it" } ?: "Someone"
+}
 
 /** One row of the History list. [file] is a saved session (.json) or a transcript from before 3.3 (.txt). */
 data class SessionInfo(
@@ -28,6 +35,8 @@ data class SessionInfo(
     val updated: Long,
     val lines: Int,
     val preview: String,
+    /** Everything said and translated, lowercase, for the search in History. */
+    val searchable: String = "",
 )
 
 /**
@@ -71,19 +80,29 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
         val sessions = dir.listFiles { f -> f.name.endsWith(".json") }.orEmpty().mapNotNull { f ->
             val r = load(f) ?: return@mapNotNull null
             val done = r.entries.filter { it.hasTranslation }
-            val preview = if (r.conversation) {
-                listOfNotNull("Conversation · ${r.mine} · ${r.theirs}", r.summary?.lineSequence()?.firstOrNull()).joinToString("\n")
-            } else {
-                done.firstOrNull()?.let { it.text ?: it.text2 }.orEmpty()
+            val preview = when {
+                r.conversation ->
+                    listOfNotNull("Conversation · ${r.mine} · ${r.theirs}", r.summary?.lineSequence()?.firstOrNull()).joinToString("\n")
+                r.meeting -> {
+                    val who = r.entries.mapNotNull { it.voiceTag }.distinct().map { r.speakerName(it) }
+                    val first = done.firstOrNull()?.text
+                    listOfNotNull("Meeting · " + (if (who.isEmpty()) "${done.size} lines" else who.joinToString(", ")), first).joinToString("\n")
+                }
+                else -> done.firstOrNull()?.let { it.text ?: it.text2 }.orEmpty()
             }
-            SessionInfo(f, r.started, r.updated, done.size, preview)
+            val searchable = buildString {
+                r.summary?.let { append(it).append('\n') }
+                r.speakers.values.forEach { append(it).append('\n') }
+                r.entries.forEach { e -> listOfNotNull(e.source, e.text, e.text2).forEach { append(it).append('\n') } }
+            }.lowercase()
+            SessionInfo(f, r.started, r.updated, done.size, preview, searchable)
         }
         val legacy = legacyDir.listFiles { f -> f.name.endsWith(".txt") }.orEmpty().map { f ->
             val started = runCatching { LEGACY_NAME.parse(f.nameWithoutExtension)?.time }.getOrNull() ?: f.lastModified()
             val text = runCatching { f.readText() }.getOrDefault("")
             val blocks = text.split("\n\n").filter { it.trim().startsWith("[") }
             val preview = blocks.firstOrNull()?.lines()?.getOrNull(1).orEmpty()
-            SessionInfo(f, started, f.lastModified(), blocks.size, preview)
+            SessionInfo(f, started, f.lastModified(), blocks.size, preview, text.lowercase())
         }
         return (sessions + legacy).sortedByDescending { it.started }
     }
@@ -105,6 +124,8 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
                 r.mine?.let { put("mine", it) }
                 r.theirs?.let { put("theirs", it) }
                 r.summary?.let { put("summary", it) }
+                if (r.meeting) put("meeting", true)
+                if (r.speakers.isNotEmpty()) put("speakers", JSONObject().apply { r.speakers.forEach { (k, v) -> put(k, v) } })
             }
 
         fun fromJson(j: JSONObject): SessionRecord {
@@ -116,6 +137,8 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
                 mine = j.optString("mine").ifEmpty { null },
                 theirs = j.optString("theirs").ifEmpty { null },
                 summary = j.optString("summary").ifEmpty { null },
+                meeting = j.optBoolean("meeting"),
+                speakers = j.optJSONObject("speakers")?.let { o -> o.keys().asSequence().associateWith { o.optString(it) } }.orEmpty(),
             )
         }
 
@@ -136,6 +159,8 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
             e.keys?.let { put("keys", it) }
             e.note?.let { put("note", it) }
             if (e.ask) put("ask", true)
+            e.voiceTag?.let { put("voice", it) }
+            if (e.bookmark) put("bookmark", true)
             e.timing?.let { t ->
                 put(
                     "timing",
@@ -167,6 +192,8 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
             keys = j.optString("keys").ifEmpty { null },
             note = j.optString("note").ifEmpty { null },
             ask = j.optBoolean("ask"),
+            voiceTag = j.optString("voice").ifEmpty { null },
+            bookmark = j.optBoolean("bookmark"),
             timing = j.optJSONObject("timing")?.let { t ->
                 LineTiming(
                     spokenEnd = t.optLong("spokenEnd"), audioMs = t.optLong("audioMs"),
@@ -181,6 +208,7 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
 
         /** A saved conversation as plain text: the summary, then who said what and how it was interpreted. */
         fun text(r: SessionRecord): String {
+            if (r.meeting) return meetingText(r)
             if (!r.conversation) return text(r.entries, r.started)
             return buildString {
                 appendLine("Alo conversation — ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(r.started))}")
@@ -200,6 +228,23 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
                     e.note?.let { appendLine("  ($it)") }
                     appendLine()
                 }
+            }
+        }
+
+        /** A meeting as plain text: the notes, then each line with its speaker (★ for key moments). */
+        private fun meetingText(r: SessionRecord): String = buildString {
+            appendLine("Alo meeting — ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(r.started))}")
+            r.summary?.let { appendLine().appendLine(it) }
+            appendLine()
+            val time = SimpleDateFormat("HH:mm:ss", Locale.US)
+            for (e in r.entries) {
+                if (e.source == null && !e.hasTranslation) continue
+                val star = if (e.bookmark) "★ " else ""
+                val lang = e.lang?.let { " ($it)" }.orEmpty()
+                appendLine("[${time.format(Date(e.time))}] $star${r.speakerName(e.voiceTag)}$lang: ${e.source.orEmpty()}")
+                e.text?.takeIf { it != e.source }?.let { appendLine("  → $it") }
+                e.text2?.let { appendLine("  → $it") }
+                appendLine()
             }
         }
 
