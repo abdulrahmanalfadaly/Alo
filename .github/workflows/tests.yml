@@ -5,6 +5,9 @@ name: Tests
 on:
   push:
     branches: [main]
+    # Phone reports land here; the app also marks those commits [skip ci].
+    paths-ignore:
+      - "diagnostics/**"
   pull_request:
   workflow_dispatch:
 

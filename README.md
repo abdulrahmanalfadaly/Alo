@@ -26,7 +26,8 @@ Live speech translation for Android: point the phone at a speaker and follow alo
 - **History:** every talk is saved on the phone as it goes, comes back if the app is closed, and can be
   read again, shared or deleted from *History*.
 - **Reports:** after each session (and after a crash) the app can upload a report with timings,
-  settings and the event log to a private GitHub repository you choose, or share it from the phone.
+  settings and the event log to `diagnostics/` in this repository (public, so anyone can read them),
+  or share it from the phone. Only a phone with the owner's token uploads; nobody else's does.
 - Works with the screen off (foreground service, restarted if Android closes it) and keeps the screen
   on if you prefer.
 - **Updates itself from GitHub**: every push to `main` builds a signed APK and publishes it as a
@@ -40,9 +41,9 @@ Live speech translation for Android: point the phone at a speaker and follow alo
 3. Optional: **Settings → Claude** for better translations (your own key from console.anthropic.com;
    it is billed by Anthropic, and *Settings → Usage* shows the cost).
 4. Optional: **Settings → Reports → GitHub** to upload session and crash reports. **Get a key** opens
-   GitHub's token form already filled in; choose only the private reports repository under
-   *Repository access*, then *Generate token* and paste it. The app refuses to upload to a public
-   repository.
+   GitHub's token form already filled in; choose only this repository (`Alo`) under
+   *Repository access*, then *Generate token* and paste it. Reports go to `diagnostics/reports/`
+   and are public. The token can also change the app's code, so keep it on your phone only.
 5. Back on the main screen, tap the microphone and allow microphone + notifications.
 
 Tips for a lecture hall or any room with a speaker:

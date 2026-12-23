@@ -23,9 +23,11 @@ import java.io.File
 import java.io.IOException
 
 /**
- * Session and crash reports. They are saved on the phone first, then uploaded to a private GitHub
- * repository with the user's own token (entered in Settings), where they can be read on the PC.
- * Without a token they can still be shared from the phone.
+ * Session and crash reports. They are saved on the phone first, then uploaded under diagnostics/ in
+ * a GitHub repository with the user's own token (entered in Settings), where they can be read on the
+ * PC. The repository may be public, so reports are readable by anyone there. Each upload's commit
+ * message carries [skip ci], so it starts no release or test run. Without a token they can still be
+ * shared from the phone.
  */
 class Reports(
     private val app: Context,
@@ -47,7 +49,7 @@ class Reports(
     private val _status = MutableStateFlow<Status>(Status.Idle)
     val status: StateFlow<Status> = _status.asStateFlow()
 
-    /** The repository was checked to be private and writable with the current token. */
+    /** The repository was checked to be writable with the current token. */
     @Volatile private var checkedToken: String? = null
 
     fun pending(): List<File> = diag.pendingDir.listFiles()?.filter { it.isFile && it.name.endsWith(".md") }?.sortedBy { it.name }.orEmpty()
@@ -76,7 +78,7 @@ class Reports(
         try {
             ensureRepo(token())
             for (f in files) {
-                put(token(), "reports/${f.name.take(7)}/${f.name}", f.readText(), "Alo report ${f.nameWithoutExtension}")
+                put(token(), "$DIR/${f.name.take(7)}/${f.name}", f.readText(), "Alo report ${f.nameWithoutExtension} [skip ci]")
                 File(app.filesDir, "diag/sent").apply { mkdirs() }.let { dir ->
                     f.copyTo(File(dir, f.name), overwrite = true)
                     dir.listFiles()?.sortedBy { it.name }?.dropLast(KEEP_SENT)?.forEach { it.delete() }
@@ -94,7 +96,7 @@ class Reports(
         }
     }
 
-    /** For the Test button: the token can write to the repository, and the repository is private. */
+    /** For the Test button: the token can write to the repository. */
     suspend fun test(token: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         checkedToken = null
         ensureRepo(token)
@@ -128,9 +130,16 @@ class Reports(
     private fun ensureRepo(token: String) {
         if (checkedToken == token) return
         val json = call(Request.Builder().url("$API/repos/$repo").github(token).get().build())
-        if (!json.optBoolean("private", false)) throw IOException("$repo is public")
         val push = json.optJSONObject("permissions")?.optBoolean("push", false) ?: false
         if (!push) throw IOException("Token can't write to $repo")
+        // A public repository answers the read above even for a token without access to it, and
+        // "push" shows the owner's rights, not the token's. Writing a tiny blob proves the token can
+        // write; it adds no commit, starts nothing, and the same text is stored only once.
+        val blob = JSONObject().put("content", "Alo token check").put("encoding", "utf-8")
+        call(
+            Request.Builder().url("$API/repos/$repo/git/blobs").github(token)
+                .post(blob.toString().toRequestBody("application/json".toMediaType())).build(),
+        )
         checkedToken = token
     }
 
@@ -172,6 +181,8 @@ class Reports(
     companion object {
         private const val API = "https://api.github.com"
         private const val KEEP_SENT = 30
+        /** Folder in the repository; release.yml and tests.yml ignore pushes that touch only it. */
+        private const val DIR = "diagnostics/reports"
 
         /** GitHub's form for a fine-grained token, filled in: write access to repository contents, no expiry. */
         fun tokenUrl(repo: String): String {
