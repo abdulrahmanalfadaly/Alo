@@ -3,7 +3,9 @@ package com.jum3a.livetranslate.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
@@ -79,8 +81,22 @@ class ScreensTest {
         HomeContent(live.copy(running = false, entries = live.entries.dropLast(1)), Meter(), keyed, UpdateState.Idle, HomeActions())
     }
 
-    @Config(qualifiers = "w400dp-h2300dp-xhdpi")
     @Test fun settings() = shot("5_settings") { SettingsScreen(onBack = {}) }
+
+    private fun settingsPage(name: String, page: String) {
+        compose.setContent { AloTheme { SettingsScreen(onBack = {}) } }
+        compose.onNodeWithText(page).performClick()
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.onRoot().captureRoboImage("$out/$name.png")
+    }
+
+    @Test fun settingsTranslation() = settingsPage("5a_settings_translation", "Translation")
+    @Test fun settingsModes() = settingsPage("5b_settings_modes", "Conversation and meetings")
+    @Test fun settingsMicrophone() = settingsPage("5c_settings_microphone", "Microphone")
+    @Test fun settingsDisplay() = settingsPage("5d_settings_display", "Display")
+    @Test fun settingsServices() = settingsPage("5e_settings_services", "Services and usage")
+    @Test fun settingsUpdates() = settingsPage("5f_settings_updates", "Updates and reports")
+    @Test fun settingsAdvanced() = settingsPage("5g_settings_advanced", "Advanced")
 
     @OptIn(ExperimentalRoborazziApi::class)
     @Test fun languageSheet() {

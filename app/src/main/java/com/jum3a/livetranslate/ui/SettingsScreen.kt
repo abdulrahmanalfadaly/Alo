@@ -10,8 +10,19 @@ import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,7 +83,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
@@ -119,14 +129,75 @@ private sealed interface MicTestUi {
 
 private val MicSource.chip: String get() = if (this == MicSource.AUTO) "Auto" else short.removeSuffix(" mic")
 
+/** The pages of Settings: the first page lists them, each opens on its own. */
+private enum class Page(val title: String, val icon: Int) {
+    TRANSLATION("Translation", R.drawable.ic_translate),
+    MODES("Conversation and meetings", R.drawable.ic_people),
+    MICROPHONE("Microphone", R.drawable.ic_mic),
+    DISPLAY("Display", R.drawable.ic_text),
+    SERVICES("Services and usage", R.drawable.ic_key),
+    UPDATES("Updates and reports", R.drawable.ic_update),
+    ADVANCED("Advanced", R.drawable.ic_tune),
+}
+
+/** On a page with one group, the page's title already says what the group is. */
+private val LocalGroupTitles = compositionLocalOf { true }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val store = Graph.settings
     val s by store.state.collectAsStateWithLifecycle()
     val engineState by Graph.engine.state.collectAsStateWithLifecycle()
-    val bar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    var page by rememberSaveable { mutableStateOf<Page?>(null) }
+    BackHandler(enabled = page != null) { page = null }
 
+    AnimatedContent(
+        targetState = page,
+        transitionSpec = {
+            val forward = targetState != null
+            (slideInHorizontally(tween(260)) { w -> if (forward) w / 4 else -w / 4 } + fadeIn(tween(220))) togetherWith
+                (slideOutHorizontally(tween(220)) { w -> if (forward) -w / 4 else w / 4 } + fadeOut(tween(160)))
+        },
+        label = "settingsPage",
+    ) { current ->
+        SettingsPage(
+            title = current?.title ?: "Settings",
+            onBack = { if (current != null) page = null else onBack() },
+        ) {
+            when (current) {
+                null -> {
+                    Hub(s, onOpen = { page = it })
+                    Footer()
+                }
+                Page.TRANSLATION -> Single { TranslationGroup(s, store) }
+                Page.MODES -> {
+                    ConversationGroup(s, store)
+                    MeetingGroup(s, store)
+                }
+                Page.MICROPHONE -> Single { MicrophoneGroup(s, store, engineState.running) }
+                Page.DISPLAY -> Single { DisplayGroup(s, store) }
+                Page.SERVICES -> {
+                    ServicesGroup(s, store)
+                    UsageGroup()
+                }
+                Page.UPDATES -> {
+                    UpdatesGroup(s, store)
+                    ReportsGroup(s, store)
+                }
+                Page.ADVANCED -> Single { AdvancedGroup(s, store) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Single(content: @Composable () -> Unit) = CompositionLocalProvider(LocalGroupTitles provides false, content = content)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsPage(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val bar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Box(Modifier.fillMaxSize().appBackground()) {
         Scaffold(
             containerColor = Color.Transparent,
@@ -134,7 +205,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
             topBar = {
                 LargeTopAppBar(
-                    title = { Text("Settings") },
+                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = {
                         IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_back), contentDescription = "Back") }
                     },
@@ -153,21 +224,105 @@ fun SettingsScreen(onBack: () -> Unit) {
                     .imePadding()
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(28.dp),
-            ) {
-                TranslationGroup(s, store)
-                ConversationGroup(s, store)
-                ServicesGroup(s, store)
-                UsageGroup()
-                MicrophoneGroup(s, store, engineState.running)
-                DisplayGroup(s, store)
-                UpdatesGroup(s, store)
-                ReportsGroup(s, store)
-                AdvancedGroup(s, store)
-                Footer()
+                content = content,
+            )
+        }
+    }
+}
+
+/** The first page: a short list of pages, each with what is set there now. */
+@Composable
+private fun Hub(s: AppSettings, onOpen: (Page) -> Unit) {
+    val update by Graph.updates.state.collectAsStateWithLifecycle()
+    if (s.apiKey.isBlank()) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = Gold.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, Gold.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable { onOpen(Page.SERVICES) },
+        ) {
+            Column(Modifier.padding(20.dp)) {
+                Text("Add a Groq key to start", style = MaterialTheme.typography.titleMedium, color = GoldBright)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "It's free and takes a minute. Claude and Soniox keys make it better and faster.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
+    }
+    fun summary(p: Page): String = when (p) {
+        Page.TRANSLATION -> listOfNotNull(s.pace.title, s.talkType.title, Languages.find(s.to2)?.let { "also ${it.name}" }).joinToString(" · ")
+        Page.MODES -> "Voice ${if (s.speakAloud) "on" else "off"} · meetings ${if (s.meetingReadAloud || s.meetingSpeakMine) "with sound" else "silent"}"
+        Page.MICROPHONE -> if (s.micSource == MicSource.AUTO) "Automatic" + (s.testedSource?.let { " · tested ${it.chip}" } ?: "") else s.micSource.short
+        Page.DISPLAY -> "Text ${(s.fontScale * 100).roundToInt()}%" + if (s.showMalay) " · original shown" else ""
+        Page.SERVICES -> if (s.apiKey.isBlank()) {
+            "No Groq key yet"
+        } else {
+            listOfNotNull("Groq", "Claude".takeIf { s.claudeKey.isNotBlank() }, "Soniox".takeIf { s.sonioxKey.isNotBlank() }).joinToString(" · ")
+        }
+        Page.UPDATES -> when (val u = update) {
+            is UpdateState.Available -> "${u.release.version} available"
+            is UpdateState.Ready -> "${u.release.version} ready to install"
+            else -> "Version ${BuildConfig.VERSION_NAME}"
+        }
+        Page.ADVANCED -> "Sensitivity, models, reset"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        listOf(
+            listOf(Page.TRANSLATION, Page.MODES, Page.MICROPHONE, Page.DISPLAY),
+            listOf(Page.SERVICES, Page.UPDATES, Page.ADVANCED),
+        ).forEach { pages ->
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column {
+                    pages.forEachIndexed { i, p ->
+                        if (i > 0) HorizontalDivider(Modifier.padding(start = 72.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        PageRow(p, summary(p), attention = p == Page.UPDATES && (update is UpdateState.Available || update is UpdateState.Ready)) { onOpen(p) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageRow(p: Page, summary: String, attention: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 72.dp).padding(start = 16.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).background(if (attention) Gold.copy(alpha = 0.25f) else colors.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(p.icon), contentDescription = null, tint = if (attention) GoldBright else colors.onSurfaceVariant, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(p.title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (attention) GoldBright else colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            tint = colors.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.padding(start = 4.dp).size(20.dp),
+        )
     }
 }
 
@@ -701,30 +856,11 @@ private fun UpdatesGroup(s: AppSettings, store: SettingsStore) {
 
 @Composable
 private fun AdvancedGroup(s: AppSettings, store: SettingsStore) {
-    var open by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
-    val arrow by animateFloatAsState(if (open) 180f else 0f, label = "arrow")
 
     Group("Advanced") {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable { open = !open }
-                .heightIn(min = 60.dp)
-                .padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(if (open) "Hide" else "Show", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            Icon(
-                painterResource(R.drawable.ic_expand),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.rotate(arrow),
-            )
-        }
-        AnimatedVisibility(open) {
+        Column {
             Column {
-                RowDivider()
                 SwitchRow("Auto sensitivity", s.autoSensitivity) { v -> store.update { it.copy(autoSensitivity = v) } }
                 if (!s.autoSensitivity) {
                     Row(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -943,12 +1079,27 @@ private fun ConversationGroup(s: AppSettings, store: SettingsStore) {
     }
 }
 
+@Composable
+private fun MeetingGroup(s: AppSettings, store: SettingsStore) {
+    Group("Meeting") {
+        SwitchRow("Read translations to me", s.meetingReadAloud) { v -> store.update { it.copy(meetingReadAloud = v) } }
+        RowDivider()
+        SwitchRow("Say my words to the room", s.meetingSpeakMine) { v -> store.update { it.copy(meetingSpeakMine = v) } }
+        Text(
+            "Both off: meetings are silent, on screen only. The glossary is on the Meeting screen.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+        )
+    }
+}
+
 // ---------------------------------------------------------------------------- building blocks
 
 @Composable
 private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column {
-        SectionLabel(title, Modifier.padding(start = 20.dp, bottom = 10.dp))
+        if (LocalGroupTitles.current) SectionLabel(title, Modifier.padding(start = 20.dp, bottom = 10.dp))
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
