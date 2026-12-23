@@ -43,6 +43,8 @@ class ClaudeClientTest {
         assertEquals(1, body.getJSONArray("messages").getJSONObject(0).getJSONArray("content").length())
         assertTrue(ClaudeClient.hasServerFallback("claude-opus-5-5"))
         assertTrue(ClaudeClient.hasServerFallback("claude-sonnet-5-5"))
+        assertTrue(ClaudeClient.hasServerFallback("claude-opus-5-6"))
+        assertTrue(ClaudeClient.hasServerFallback("claude-sonnet-5-6"))
     }
 
     @Test

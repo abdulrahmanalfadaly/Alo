@@ -52,8 +52,8 @@ enum class Pace(
 /** Claude models offered as the translator when the user adds a Claude key. AUTO picks one by Speed. */
 enum class ClaudeModel(val id: String, val title: String) {
     AUTO("", "Auto"),
-    OPUS("claude-opus-5-5", "Opus 5.5"),
-    SONNET("claude-sonnet-5-5", "Sonnet 5.5"),
+    OPUS("claude-opus-5-6", "Opus 5.6"),
+    SONNET("claude-sonnet-5-6", "Sonnet 5.6"),
     HAIKU("claude-haiku-5-5", "Haiku 5.5");
 
     /** The model to use at this Speed: Fast → Haiku, Balanced → Sonnet, Accurate → Opus. */

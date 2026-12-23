@@ -12,4 +12,11 @@ class ClaudeModelTest {
         assertEquals(ClaudeModel.OPUS, ClaudeModel.OPUS.resolve(Pace.FAST))
         assertEquals(ClaudeModel.AUTO, AppSettings().claudeModel)
     }
+
+    @Test
+    fun `Balanced and Accurate use the 5_6 models, Fast stays on Haiku 5_5`() {
+        assertEquals("claude-haiku-5-5", ClaudeModel.HAIKU.id)
+        assertEquals("claude-sonnet-5-6", ClaudeModel.SONNET.id)
+        assertEquals("claude-opus-5-6", ClaudeModel.OPUS.id)
+    }
 }
