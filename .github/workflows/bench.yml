@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, nolint, nolint-inprocess]
+        variant: [nolint, nolint-nomap, nolint-nomap-b]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -40,6 +40,7 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          TRIAL_NOMAP: ${{ contains(matrix.variant, 'nomap') && '1' || '0' }}
         run: |
           EXTRA=""
           [ "${{ matrix.variant }}" != baseline ] && EXTRA="-x lintVitalRelease"
