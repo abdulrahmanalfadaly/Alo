@@ -34,7 +34,9 @@ enum class TalkType(val title: String, val topic: String, val hint: String) {
  * - Fast: the translation appears almost as soon as words are spoken, then fixes itself as the sentence goes on.
  * - Balanced: good translations with a short delay.
  * - Accurate: waits for the speaker to finish a thought, then takes its time.
- * Pieces are cut at a pause once they are [minSegMs] long; the pause needed shrinks from
+ * With live listening (Soniox), Speed decides how often a line is translated: Fast each phrase,
+ * Balanced each sentence, Accurate each complete thought (session/LiveListening.kt, Cut).
+ * With Whisper, pieces are cut at a pause once they are [minSegMs] long; the pause needed shrinks from
  * [pauseStartMs] to [pauseEndMs] as the piece grows, and at [maxSegMs] it is cut anyway.
  */
 enum class Pace(

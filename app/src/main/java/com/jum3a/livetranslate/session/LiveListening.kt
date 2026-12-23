@@ -18,12 +18,34 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 
 /**
- * Builds lines from the words Soniox streams back. Confirmed words collect until the speaker
- * finishes a thought (Soniox's `<end>`), or a sentence ends once the line is [softMs] long, or the
- * line reaches [hardMs] (then it is cut before the last word, which may still be growing).
+ * Where a live line ends, which is how often it is translated. A line always ends where Soniox
+ * marks the end of a thought (`<end>`, after the speaker pauses for up to [endpointMs]); it also
+ * ends at one of [breaks] once it is [softMs] long, and at [hardMs] it is cut anyway.
+ */
+internal data class Cut(val breaks: String, val softMs: Long, val hardMs: Long, val endpointMs: Int) {
+    companion object {
+        private const val SENTENCE_ENDS = ".?!…。？！؟।۔"
+        private const val PHRASE_ENDS = ",;:،؛、，；："
+
+        /**
+         * - Fast: each phrase as it comes (at a comma or full stop, after a second or so of speech).
+         * - Balanced: each full sentence.
+         * - Accurate: a complete thought, when the speaker pauses (a very long one at a full stop).
+         */
+        fun of(pace: Pace): Cut = when (pace) {
+            Pace.FAST -> Cut(SENTENCE_ENDS + PHRASE_ENDS, softMs = 1_200, hardMs = 6_000, endpointMs = 500)
+            Pace.BALANCED -> Cut(SENTENCE_ENDS, softMs = 0, hardMs = 16_000, endpointMs = 1_000)
+            Pace.ACCURATE -> Cut(SENTENCE_ENDS, softMs = 20_000, hardMs = 28_000, endpointMs = 2_000)
+        }
+    }
+}
+
+/**
+ * Builds lines from the words Soniox streams back. Confirmed words collect until the line ends as
+ * [cut] says; at its longest it is cut before the last word, which may still be growing.
  * Times are milliseconds from the start of the stream. Not thread-safe: [LiveListening] locks it.
  */
-internal class LiveTranscript(var softMs: Long, var hardMs: Long) {
+internal class LiveTranscript(var cut: Cut) {
     data class Line(val text: String, val startMs: Long, val endMs: Long, val language: String?)
 
     private val finals = mutableListOf<SonioxToken>()
@@ -45,9 +67,9 @@ internal class LiveTranscript(var softMs: Long, var hardMs: Long) {
             if (t.text.isEmpty()) continue
             finals += t
             val length = t.endMs - finals.first().startMs
-            if (length >= softMs && endsSentence(t.text)) {
+            if (length >= cut.softMs && endsWith(t.text, cut.breaks)) {
                 take(finals.size)?.let(out::add)
-            } else if (length >= hardMs) {
+            } else if (length >= cut.hardMs) {
                 // Cut before the last word: its next part may not have arrived yet.
                 val lastWord = finals.indexOfLast { it.text.startsWith(" ") }
                 take(if (lastWord > 0) lastWord else finals.size)?.let(out::add)
@@ -79,30 +101,8 @@ internal class LiveTranscript(var softMs: Long, var hardMs: Long) {
         return Line(text, words.first().startMs, words.last().endMs, language)
     }
 
-    companion object {
-        private const val SENTENCE_ENDS = ".?!…。？！؟।۔"
-
-        fun endsSentence(text: String): Boolean = text.trimEnd().lastOrNull()?.let { it in SENTENCE_ENDS } == true
-
-        /** How long a line may grow at each Speed before it is cut at a sentence end, and at the latest. */
-        fun softMs(pace: Pace): Long = when (pace) {
-            Pace.FAST -> 0
-            Pace.BALANCED -> 5_000
-            Pace.ACCURATE -> 9_000
-        }
-
-        fun hardMs(pace: Pace): Long = when (pace) {
-            Pace.FAST -> 8_000
-            Pace.BALANCED -> 16_000
-            Pace.ACCURATE -> 28_000
-        }
-
-        /** How long Soniox waits after the speech stops before it marks the end of a thought. */
-        fun endpointDelayMs(pace: Pace): Int = when (pace) {
-            Pace.FAST -> 500
-            Pace.BALANCED -> 1_000
-            Pace.ACCURATE -> 1_500
-        }
+    private companion object {
+        fun endsWith(text: String, breaks: String): Boolean = text.trimEnd().lastOrNull()?.let { it in breaks } == true
     }
 }
 
@@ -123,7 +123,7 @@ internal class LiveListening(
     private val onHeard: (Long) -> Unit,
 ) {
     private val lock = Any()
-    private val transcript = LiveTranscript(0, 0)
+    private val transcript = LiveTranscript(Cut.of(Pace.BALANCED))
 
     private var stream: LiveSpeech.Stream? = null
     /** Each connection's number: answers from an older one are ignored. */
@@ -188,13 +188,12 @@ internal class LiveListening(
 
     private fun connect() {
         val s = settings.value
-        val pace = s.pace
-        transcript.softMs = LiveTranscript.softMs(pace)
-        transcript.hardMs = LiveTranscript.hardMs(pace)
+        val cut = Cut.of(s.pace)
+        transcript.cut = cut
         val gen = ++generation
         samplesSent = 0
         samplesBilled = 0
-        val config = SonioxClient.config(s.fromLanguage?.code, s.notes, LiveTranscript.endpointDelayMs(pace))
+        val config = SonioxClient.config(s.fromLanguage?.code, s.notes, cut.endpointMs)
         diag.log("live", "connecting · ${SonioxClient.MODEL} · ${s.fromLanguage?.code ?: "any language"}")
         stream = client.open(
             s.sonioxKey, config,
@@ -222,6 +221,8 @@ internal class LiveListening(
             if (board.value.notice?.startsWith(NOTICE_PREFIX) == true) board.set { it.copy(notice = null) }
             diag.log("live", "hearing again")
         }
+        // Speed can change while listening: it applies from the next line.
+        transcript.cut = Cut.of(settings.value.pace)
         for (line in transcript.add(finals, guesses)) commit(line)
         showLive()
     }

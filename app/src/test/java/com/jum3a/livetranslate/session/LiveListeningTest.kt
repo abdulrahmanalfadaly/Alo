@@ -37,7 +37,7 @@ private val END = SonioxToken("<end>", 0, 0, true, null)
 class LiveTranscriptTest {
     @Test
     fun `a line ends where Soniox marks the end of a thought`() {
-        val t = LiveTranscript(softMs = 5_000, hardMs = 16_000)
+        val t = LiveTranscript(Cut.of(Pace.ACCURATE))
         assertTrue(t.add(listOf(fin("Good", 0, 300), fin(" morning", 300, 700)), listOf(guess(" every", 700, 900))).isEmpty())
         assertEquals("Good morning every", t.text)
         val lines = t.add(listOf(fin(" everyone", 700, 1_100), END), emptyList())
@@ -49,26 +49,34 @@ class LiveTranscriptTest {
     }
 
     @Test
-    fun `a long line ends at a full stop, and a very long one before its last word`() {
-        val t = LiveTranscript(softMs = 5_000, hardMs = 16_000)
-        // A full stop before 5 s doesn't end the line…
-        assertTrue(t.add(listOf(fin("Hi.", 0, 400)), emptyList()).isEmpty())
-        // …one after 5 s does.
-        val first = t.add(listOf(fin(" We start", 400, 4_000), fin(" now.", 4_000, 5_200), fin(" Then", 5_300, 5_600)), emptyList())
-        assertEquals(listOf("Hi. We start now."), first.map { it.text })
-        assertEquals("Then", t.text)
-        // No full stop for 16 s: cut before the last word, which may still be growing.
-        val words = (1..40).map { i -> fin(" w$i", 5_600L + i * 400, 6_000L + i * 400) }
-        val cut = t.add(words + fin("ord", 22_000, 22_100), emptyList())
+    fun `Fast ends at each phrase, Balanced at each sentence, Accurate only when the thought is finished`() {
+        val words = listOf(fin("So", 0, 300), fin(" today,", 300, 1_500), fin(" we start.", 1_500, 2_800), fin(" Then", 2_900, 3_200))
+
+        val fast = LiveTranscript(Cut.of(Pace.FAST))
+        assertEquals(listOf("So today,", "we start."), fast.add(words, emptyList()).map { it.text })
+
+        val balanced = LiveTranscript(Cut.of(Pace.BALANCED))
+        assertEquals(listOf("So today, we start."), balanced.add(words, emptyList()).map { it.text })
+        assertEquals("Then", balanced.text)
+
+        val accurate = LiveTranscript(Cut.of(Pace.ACCURATE))
+        assertTrue(accurate.add(words, emptyList()).isEmpty())
+        assertEquals(listOf("So today, we start. Then"), accurate.add(listOf(END), emptyList()).map { it.text })
+    }
+
+    @Test
+    fun `a very long line is cut before its last word, which may still be growing`() {
+        val t = LiveTranscript(Cut.of(Pace.BALANCED))
+        val words = (1..45).map { i -> fin(" w$i", i * 400L, i * 400L + 400) }
+        val cut = t.add(words + fin("ord", 18_400, 18_500), emptyList())
         assertEquals(1, cut.size)
-        assertTrue(cut[0].text, cut[0].text.startsWith("Then w1 w2"))
-        assertTrue(t.text.isNotEmpty())
+        assertTrue(cut[0].text, cut[0].text.startsWith("w1 w2"))
         assertTrue(t.text, t.text.endsWith("ord"))
     }
 
     @Test
-    fun `the line's language is the one most of its words were in, and Fast ends at every sentence`() {
-        val t = LiveTranscript(LiveTranscript.softMs(Pace.FAST), LiveTranscript.hardMs(Pace.FAST))
+    fun `the line's language is the one most of its words were in`() {
+        val t = LiveTranscript(Cut.of(Pace.BALANCED))
         val lines = t.add(listOf(fin("Selamat", 0, 300, "ms"), fin(" pagi", 300, 600, "ms"), fin(" Ok.", 600, 800, "en")), emptyList())
         assertEquals(listOf("Selamat pagi Ok."), lines.map { it.text })
         assertEquals("ms", lines[0].language)
@@ -76,7 +84,7 @@ class LiveTranscriptTest {
 
     @Test
     fun `what is left is kept on Stop, with or without the unconfirmed words`() {
-        val t = LiveTranscript(5_000, 16_000)
+        val t = LiveTranscript(Cut.of(Pace.BALANCED))
         t.add(listOf(fin("Thank", 0, 200)), listOf(guess(" you", 200, 400)))
         assertEquals("Thank you", t.flush(withGuesses = true)?.text)
         t.add(listOf(fin("Bye", 0, 200)), listOf(guess(" now", 200, 400)))
