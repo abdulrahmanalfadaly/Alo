@@ -31,8 +31,8 @@ data class CallUsage(
 }
 
 /**
- * Claude prices in US dollars per million tokens (platform.claude.com pricing, December 2026).
- * Groq is used on its free plan, so it is counted but has no price.
+ * Claude prices in US dollars per million tokens (platform.claude.com pricing, December 2026), and
+ * Soniox per hour of audio. Groq is used on its free plan, so it is counted but has no price.
  */
 object Prices {
     class Rate(val input: Double, val cacheWrite: Double, val cacheRead: Double, val output: Double)
@@ -50,6 +50,11 @@ object Prices {
         model.startsWith("claude-fable") -> Rate(10.0, 12.5, 1.0, 50.0)
         else -> null
     }
+
+    /** Soniox real-time recognition: US$0.12 per hour of audio streamed (soniox.com/pricing, December 2026). */
+    const val SONIOX_PER_HOUR = 0.12
+
+    fun sonioxCost(audioMs: Long): Double = audioMs / 3_600_000.0 * SONIOX_PER_HOUR
 
     /** Cost of one Claude reply. [input] excludes cached tokens, as the API reports it. */
     fun claudeCost(model: String, input: Long, cacheWrite: Long, cacheRead: Long, output: Long): Double {
@@ -218,6 +223,7 @@ class UsageMeter(context: Context?) {
                 m.startsWith("claude-") -> m.removePrefix("claude-").substringBefore('-').replaceFirstChar { it.uppercase() }
                 m == "whisper-large-v3" -> "whisper-v3"
                 m == "whisper-large-v3-turbo" -> "whisper-turbo"
+                m.startsWith("soniox") -> "Soniox"
                 else -> m.removeSuffix("-versatile").removeSuffix("-instant")
             }
         }

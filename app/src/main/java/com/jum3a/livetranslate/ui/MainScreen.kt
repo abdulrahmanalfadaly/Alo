@@ -458,6 +458,7 @@ private fun EntryItem(e: Entry, settings: AppSettings, onRetry: (Long) -> Unit) 
             Text(
                 when {
                     e.source == null -> "Recognising…"
+                    e.status == EntryStatus.TRANSCRIBING -> "Listening…"
                     e.status == EntryStatus.WAITING -> "Listening for the rest…"
                     else -> "Translating…"
                 },

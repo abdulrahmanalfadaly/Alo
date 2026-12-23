@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.jum3a.livetranslate.ai.ClaudeClient
 import com.jum3a.livetranslate.ai.GroqClient
+import com.jum3a.livetranslate.ai.SonioxClient
 import com.jum3a.livetranslate.diag.Diagnostics
 import com.jum3a.livetranslate.diag.Reports
 import com.jum3a.livetranslate.session.Engine
@@ -64,6 +65,7 @@ object Graph {
     val claude: ClaudeClient by lazy { ClaudeClient(http) }
     val transcripts: TranscriptStore by lazy { TranscriptStore(File(app.filesDir, "sessions"), File(app.filesDir, "transcripts")) }
     val reports: Reports by lazy { Reports(app, http, diag, { settings.value.githubToken }, BuildConfig.DIAG_REPO) }
-    val engine: Engine by lazy { Engine(app, settings, groq, groq, claude, diag, usage, transcripts, reports) }
+    val soniox: SonioxClient by lazy { SonioxClient(http) }
+    val engine: Engine by lazy { Engine(app, settings, groq, groq, claude, diag, usage, transcripts, reports, soniox) }
     val updates: UpdateManager by lazy { UpdateManager(app, http) }
 }

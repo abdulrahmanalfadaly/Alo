@@ -3,6 +3,7 @@ package com.jum3a.livetranslate.session
 import android.content.Context
 import com.jum3a.livetranslate.ai.ChatBackend
 import com.jum3a.livetranslate.ai.ClaudeBackend
+import com.jum3a.livetranslate.ai.LiveSpeech
 import com.jum3a.livetranslate.ai.SpeechToText
 import com.jum3a.livetranslate.ai.Translator
 import com.jum3a.livetranslate.audio.Segment
@@ -112,7 +113,8 @@ data class EngineState(
 
 /**
  * The live session, in three parts that each do one job:
- * - listening: [Microphone] (mic → pieces of speech) and [Listening] (pieces → text, with Whisper);
+ * - listening: [Microphone] (mic → pieces of speech) and [Listening] (pieces → text, with Whisper),
+ *   or [LiveListening] (the sound streamed to Soniox, words while they are said; Whisper is its backup);
  * - translating: [Translating] (text → translation, in order, with the talk as context);
  * - output: [Board] (the lines on screen), saved as the transcript and in reports.
  * Recognition and translation run as two queues, so the next piece is recognised while the
@@ -128,6 +130,8 @@ class Engine(
     private val usage: UsageMeter,
     private val store: TranscriptStore,
     private val reports: Reports? = null,
+    /** Live listening (Soniox), used when it is turned on in Settings. */
+    soniox: LiveSpeech? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -141,7 +145,15 @@ class Engine(
 
     private lateinit var translating: Translating
     private val listening = Listening(settings, diag, board, recognizer) { id -> translating.add(id) }
-    private val microphone = Microphone(app, settings, diag, board) { seg, startWall -> listening.onSegment(seg, startWall) }
+    private val live = soniox?.let {
+        LiveListening(settings, diag, board, it, scope, { c -> recordUsage(c) }) { id -> translating.add(id) }
+    }
+    @Volatile private var liveThisRun = false
+    private val microphone = Microphone(
+        app, settings, diag, board,
+        onPiece = { seg, startWall -> onPiece(seg, startWall) },
+        onFrame = { frame, count -> if (liveThisRun) live?.onFrame(frame, count) },
+    )
     init {
         translating = Translating(
             settings, diag, board, translator, scope,
@@ -179,10 +191,14 @@ class Engine(
         // The first piece is ready only after a pause in the speech; by then the connections are open.
         scope.launch(Dispatchers.IO) { speech.warm() }
         if (s.claudeKey.isNotBlank()) scope.launch(Dispatchers.IO) { claude?.warm() }
+        liveThisRun = s.useSoniox && live != null
+        if (liveThisRun) live?.start()
         captureJob = scope.launch(Dispatchers.IO) {
             try {
                 microphone.run(started)
             } finally {
+                if (liveThisRun) live?.stop()
+                liveThisRun = false
                 onRunEnded(started)
             }
         }
@@ -196,6 +212,7 @@ class Engine(
     fun dismissError() = board.set { it.copy(error = null) }
 
     fun clear() {
+        live?.clear()
         listening.clear()
         translating.clear()
         usage.resetSession()
@@ -219,6 +236,16 @@ class Engine(
 
     /** A finished piece of speech from the microphone (tests call it directly). */
     internal fun onSegment(seg: Segment, startWall: Long) = listening.onSegment(seg, startWall)
+
+    /**
+     * Pieces go to Whisper, unless Soniox is hearing them live. A piece that began before Soniox
+     * was hearing (it just connected, or failed) goes to Whisper too, so no speech is lost.
+     */
+    private fun onPiece(seg: Segment, startWall: Long) {
+        val l = live
+        if (liveThisRun && l != null && l.active && startWall + seg.startOffsetMs >= l.activeSince) return
+        listening.onSegment(seg, startWall)
+    }
 
     fun exportText(): String = TranscriptStore.text(board.value.entries, board.value.sessionStarted)
 
@@ -297,6 +324,7 @@ class Engine(
         append(" · sensitivity ${if (s.autoSensitivity) "auto" else s.sensitivity}")
         append(" · phone processing ${if (s.phoneProcessing) "on" else "off"}")
         append(" · groq ${s.modelList().joinToString(",")}")
+        append(" · listening ${if (s.useSoniox) "live (Soniox)" else "Whisper"}")
     }
 
 

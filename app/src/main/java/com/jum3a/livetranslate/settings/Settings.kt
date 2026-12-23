@@ -83,6 +83,13 @@ data class AppSettings(
     /** Optional Claude API key (Claude Console). When set, Claude translates and Groq is the backup. */
     val claudeKey: String = "",
     val claudeModel: ClaudeModel = ClaudeModel.AUTO,
+    /** Optional Soniox API key (console.soniox.com), for live listening. */
+    val sonioxKey: String = "",
+    /**
+     * Live listening: Soniox hears the words while they are spoken, instead of Whisper hearing each
+     * piece after a pause. Whisper takes over by itself if Soniox can't be reached.
+     */
+    val liveListening: Boolean = false,
     val talkType: TalkType = TalkType.GENERAL,
     /** Spoken language code, or [Languages.AUTO] to detect it. */
     val from: String = Languages.AUTO,
@@ -117,6 +124,9 @@ data class AppSettings(
 ) {
     fun modelList(): List<String> =
         translationModels.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** Live listening is on and has a key. */
+    val useSoniox: Boolean get() = liveListening && sonioxKey.isNotBlank()
 
     /** The spoken language, or null to detect it. */
     val fromLanguage: Language? get() = Languages.find(from)
@@ -154,7 +164,10 @@ class SettingsStore(context: Context, private val cipher: KeyCipher = KeystoreCi
 
     /** Back to defaults, keeping the API keys. */
     fun reset() = update {
-        AppSettings(apiKey = it.apiKey, claudeKey = it.claudeKey, claudeModel = it.claudeModel, githubToken = it.githubToken)
+        AppSettings(
+            apiKey = it.apiKey, claudeKey = it.claudeKey, claudeModel = it.claudeModel, githubToken = it.githubToken,
+            sonioxKey = it.sonioxKey, liveListening = it.liveListening,
+        )
     }
 
     private inline fun <reified E : Enum<E>> enumPref(key: String, default: E): E =
@@ -180,6 +193,8 @@ class SettingsStore(context: Context, private val cipher: KeyCipher = KeystoreCi
             claudeKey = secret("claudeKey"),
             // 3.3 made "Auto" the default (model chosen by Speed); earlier versions saved Opus for everyone.
             claudeModel = if (prefs.getBoolean("claudeModelAuto", false)) enumPref("claudeModel", d.claudeModel) else ClaudeModel.AUTO,
+            sonioxKey = secret("sonioxKey"),
+            liveListening = prefs.getBoolean("liveListening", d.liveListening),
             talkType = enumPref("talkType", d.talkType),
             // Before languages could be chosen, the app was Malay → English/Arabic: keep that for existing users.
             from = prefs.getString("from", null) ?: if (prefs.contains("talkType")) "ms" else d.from,
@@ -211,7 +226,7 @@ class SettingsStore(context: Context, private val cipher: KeyCipher = KeystoreCi
     }
 
     private companion object {
-        val SECRET_KEYS = listOf("apiKey", "claudeKey", "githubToken")
+        val SECRET_KEYS = listOf("apiKey", "claudeKey", "githubToken", "sonioxKey")
     }
 
     private fun save(s: AppSettings) = prefs.edit {
@@ -219,6 +234,8 @@ class SettingsStore(context: Context, private val cipher: KeyCipher = KeystoreCi
         putSecret("claudeKey", s.claudeKey)
         putString("claudeModel", s.claudeModel.name)
         putBoolean("claudeModelAuto", true)
+        putSecret("sonioxKey", s.sonioxKey)
+        putBoolean("liveListening", s.liveListening)
         putString("talkType", s.talkType.name)
         putString("notes", s.notes)
         remove("language")

@@ -30,7 +30,8 @@ import kotlin.math.abs
 /**
  * Listening, part 1: the microphone. Opens the best mic mode (and switches when one gives only
  * silence), converts to 16 kHz, and cuts the sound into pieces of speech at natural pauses
- * ([Segmenter]). Each piece goes to [onPiece]; the level meter and mic hints go to the screen.
+ * ([Segmenter]). Each piece goes to [onPiece], and the sound itself to [onFrame] as it comes; the
+ * level meter and mic hints go to the screen.
  */
 internal class Microphone(
     private val app: Context,
@@ -38,6 +39,8 @@ internal class Microphone(
     private val diag: Diagnostics,
     private val board: Board,
     private val onPiece: (Segment, Long) -> Unit,
+    /** Every 30 ms of 16 kHz sound as it is recorded (for live listening). */
+    private val onFrame: (ShortArray, Int) -> Unit = { _, _ -> },
 ) {
     private val _meter = MutableStateFlow(Meter())
     val meter: StateFlow<Meter> = _meter.asStateFlow()
@@ -174,6 +177,7 @@ internal class Microphone(
                         frame[frameFill++] = v
                         if (frameFill == frame.size) {
                             frameFill = 0
+                            onFrame(frame, frame.size)
                             val st = segmenter.process(frame, frame.size)
                             if (++meterTick % 2 == 0) {
                                 _meter.value = Meter(st.db, st.thresholdDb, st.speaking, st.capturingMs, st.noiseDb, st.voiceDb)

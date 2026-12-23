@@ -227,6 +227,13 @@ private fun ServicesGroup(s: AppSettings, store: SettingsStore) {
                 if (s.claudeModel == ClaudeModel.AUTO) "Auto · ${s.claudeModel.resolve(s.pace).title}" else s.claudeModel.title,
             ) { pickModel = true }
         }
+        RowDivider()
+        NavRow("Soniox", keyLabel(s.sonioxKey)) { editing = "soniox" }
+        if (s.sonioxKey.isNotBlank()) {
+            RowDivider()
+            // Soniox hears the words while they are said; Whisper takes over if it can't be reached.
+            SwitchRow("Live listening", s.liveListening) { on -> store.update { it.copy(liveListening = on) } }
+        }
     }
     when (editing) {
         "groq" -> KeyDialog(
@@ -256,6 +263,18 @@ private fun ServicesGroup(s: AppSettings, store: SettingsStore) {
             onChange = { v -> store.update { it.copy(claudeKey = v) } },
             test = {
                 Graph.claude.checkKey(store.value.claudeKey)
+                true to "Works"
+            },
+            onDismiss = { editing = null },
+        )
+        "soniox" -> KeyDialog(
+            title = "Soniox key",
+            value = s.sonioxKey,
+            hint = "Soniox API key",
+            getUrl = "https://console.soniox.com",
+            onChange = { v -> store.update { it.copy(sonioxKey = v, liveListening = v.isNotBlank() && (it.liveListening || it.sonioxKey.isBlank())) } },
+            test = {
+                Graph.soniox.checkKey(store.value.sonioxKey)
                 true to "Works"
             },
             onDismiss = { editing = null },

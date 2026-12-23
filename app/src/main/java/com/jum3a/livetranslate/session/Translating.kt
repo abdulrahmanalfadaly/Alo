@@ -50,7 +50,9 @@ internal class Translating(
     private var summaryJob: Job? = null
 
     /** A recognised line to translate (in order), or a failed one to translate again. */
-    suspend fun add(id: Long) = mtQueue.send(id)
+    fun add(id: Long) {
+        mtQueue.trySend(id)
+    }
 
     fun retry(id: Long) {
         mtQueue.trySend(id)
