@@ -5,7 +5,7 @@
 # Needs: the GitHub CLI logged in, and the signing key (keystore.properties + keystore\release.jks)
 # either in the project folder or in -KeyDir.
 param(
-    [string]$Repo = "abdulrahmanalfadaly/jum3a-translator",
+    [string]$Repo = "abdulrahmanalfadaly/Alo",
     [string]$KeyDir = "$env:USERPROFILE\Jum3a-signing-key",
     # The release notes are this commit's message (the latest commit by default).
     [string]$NotesCommit = "HEAD"
