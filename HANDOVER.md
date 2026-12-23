@@ -1,7 +1,7 @@
 # Alo — handover for Claude
 
 Written 2026-12-16 so that Claude in another account can carry on; updated 2026-12-23. Read this
-first, then `README.md`. Everything here is current as of Version 3.6.
+first, then `README.md`. Everything here is current as of Version 3.6.2.
 
 ## 1. What the project is
 
@@ -38,9 +38,8 @@ sentence). `App.kt` has `Graph`, the simple dependency holder (`http`, `settings
 
 ## 2. Where things stand
 
-- **Latest release: Version 3.6.1** (tag `v3.6.1-build24`, asset `Alo-3.6.1.apk`, 2026-12-23): the
-  same app as 3.6, except that it checks for updates under the new repo name. `appVersion` in
-  `gradle.properties` is still 3.6; the release workflow added the `.1`.
+- **Latest release: Version 3.6.2** (tag `v3.6.2-build25`, asset `Alo-3.6.2.apk`, 2026-12-23).
+  `appVersion` in `gradle.properties` is still 3.6; the release workflow added the `.1` and `.2`.
 - What changed since 3.1 (the release notes have the detail):
   - **3.1.1, 3.2** (2026-12-16): dark icon background, then the new logo.
   - **3.3**: timing and cost on every line, Usage, History, session and crash reports, Claude model
@@ -49,14 +48,14 @@ sentence). `App.kt` has `Graph`, the simple dependency holder (`http`, `settings
   - **3.5**: Claude's translation appears word by word.
   - **3.6**: faster recognition, less Claude cache waste and better language detection, all from the
     first reports sent by the phone.
+  - **3.6.1**: same app, but it checks for updates under the new repo name.
+  - **3.6.2**: newer Gradle, Kotlin, Compose and OkHttp; not yet tried on a phone.
 - **Phone checks:** the user tests on their phone. Its reports show that 3.6 fixed the recognition
   delay (median 3.9 s to 1.75 s, from only 11 pieces on 3.6); the Claude cache change hasn't been
   seen working yet. Claude has only seen the screens through the screenshot test (§5).
 - Unit tests: 84 (`AsrFilter 8, ClaudeClient 9, Translator 29, Resampler 4, Segmenter 10, Engine 2,
   TranscriptStore 4, ClaudeModel 1, SettingsStore 3, TextChange 4, Usage 4, Screens 6`). The Screens
   suite is skipped unless `SCREENSHOTS` is set.
-- Open on 2026-12-23: pull request #3 updates Gradle, Kotlin, Compose and OkHttp and replaces
-  Dependabot's #2. The library versions in §7 are the ones before it.
 
 ### Current design (Version 3)
 
@@ -111,9 +110,10 @@ sentence). `App.kt` has `Graph`, the simple dependency holder (`http`, `settings
   add the shortest sentence that makes it possible and nothing more. Re-read and cut before pushing.
 - **UI: controls and 1–3-word labels. No sentences.** No hints, no "first time only…", no
   descriptions under settings. Native-app feel, simple and classy.
-- **Nothing goes to `main` before the user says go** (their rule, 2026-12-23). Edit in the project
-  folder on their PC, let them test, then commit and push straight to `main`. If the PC is off, work
-  from the latest `main` on a side branch until they say go.
+- **Edits go to `main` without asking each time** (standing green light, 2026-12-23): work on a side
+  branch from the latest `main`, merge once the tests pass, and the user tests the published version
+  on their phone. Leave their PC folder alone. To undo a bad version, publish a new one with the old
+  code: a phone that installed the bad one keeps it until it gets a newer build.
 - **Every push to `main` is a release** the phone will offer, and so is merging a pull request. Only
   changes limited to `.md` files or `scripts/` don't release. Bump `appVersion` first (minor for
   features, patch for fixes). Commits that must not release: add `[skip ci]` to the message (for a
@@ -189,8 +189,8 @@ Release tag format: `v{appVersion}-build{N}`, N = highest released build + 1 (CI
 
 ## 7. Tech facts you'll need
 
-- Kotlin 2.3, AGP 9.1, Jetpack Compose (Material3, BOM 2026.03.01), minSdk 26, compileSdk /
-  targetSdk 36, OkHttp 4.12, org.json. Tests: JUnit 4, Robolectric 4.18.1, Roborazzi 1.82.0
+- Kotlin 2.5, AGP 9.5, Gradle 9.9, Jetpack Compose (Material3, BOM 2026.12.00), minSdk 26,
+  compileSdk 37.1, targetSdk 36, OkHttp 5.5, org.json. Tests: JUnit 4, Robolectric 4.18.1, Roborazzi 1.82.0
   (versions in `gradle/libs.versions.toml`).
 - `gradle.properties`: `appVersion`, `updateRepo`, `diagRepo`, 3 GB heap, build cache on.
 - `settings/Settings.kt`: `AppSettings` data class (apiKey, claudeKey, claudeModel, talkType,
