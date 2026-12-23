@@ -1,7 +1,7 @@
 # Alo — handover for Claude
 
-Written 2026-12-16 so that Claude in another account can carry on. Read this first, then
-`README.md`. Everything here is current as of Version 3.1.
+Written 2026-12-16 so that Claude in another account can carry on; updated 2026-12-23. Read this
+first, then `README.md`. Everything here is current as of Version 3.6.
 
 ## 1. What the project is
 
@@ -12,34 +12,49 @@ Friday-sermon (khutbah) translator for Malay → English/Arabic; since Version 2
 texts have been removed on purpose.
 
 - Owner: Abdulrahman (GitHub `abdulrahmanalfadaly`). They use it on their own phone.
-- Project folder on the PC: `C:\Users\abdul\OneDrive\Desktop\jum3a-translator`
-- Public repo: `github.com/abdulrahmanalfadaly/jum3a-translator` (branch `main`)
+- Project folder on the PC: `C:\xampp\htdocs\Projects\Personal\Alo`
+- Public repo: `github.com/abdulrahmanalfadaly/Alo` (branch `main`), renamed from `jum3a-translator`.
+  **Never create a new repo under the old name** (see §3).
+- Private repo for the app's reports: `abdulrahmanalfadaly/alo-diagnostics` (`diagRepo`)
 - **The repo is public**, so nothing secret may ever be committed (see §6).
 
 ### How it works (one paragraph)
 
 The app records the microphone (`audio/AudioCapture.kt`), tunes itself to the room
 (`audio/Segmenter.kt` finds the speech threshold between the noise floor and the voice level), cuts
-speech into pieces, sends them to **Groq's Whisper** for recognition (`ai/GroqClient.kt`, with
-`ai/AsrFilter.kt` dropping Whisper's silence hallucinations), then translates with either
-**Claude** (`ai/ClaudeInterpreter.kt` + `ai/ClaudeClient.kt`, used when the user has entered a
-Claude key) or **Groq LLMs** (`ai/Translator.kt`). `session/Engine.kt` is the pipeline and holds the
-transcript; `session/TranslateService.kt` is the foreground service so it keeps running with the
-screen off. `update/UpdateManager.kt` checks GitHub Releases and installs updates. UI is Jetpack
-Compose: `ui/MainScreen.kt`, `ui/SettingsScreen.kt`, `ui/LanguagePicker.kt`, `ui/Theme.kt`,
-`ui/TextChange.kt` (typing/highlight animation of the changed sentence). `App.kt` has `Graph`,
-the simple dependency holder (`http`, `settings`, `groq`, `claude`, `engine`, `updates`).
+speech into pieces, compresses them to AAC (`audio/AacEncoder.kt`), sends them to **Groq's Whisper**
+for recognition (`session/Recognizer.kt` + `ai/GroqClient.kt`, with `ai/AsrFilter.kt` dropping
+Whisper's silence hallucinations), then translates with either **Claude** (`ai/ClaudeInterpreter.kt`
++ `ai/ClaudeClient.kt`, used when the user has entered a Claude key; its reply is streamed word by
+word) or **Groq LLMs**. `ai/Translator.kt` chooses between them and falls back to Groq if Claude
+fails. `session/Engine.kt` is the pipeline and holds the transcript; `session/TranslateService.kt`
+is the foreground service so it keeps running with the screen off. `session/TranscriptStore.kt`
+saves each talk for History, `usage/Usage.kt` adds up cost, and `diag/` holds the event log, crash
+capture and report upload. `update/UpdateManager.kt` checks GitHub Releases and installs updates. UI
+is Jetpack Compose: `ui/MainScreen.kt`, `ui/SettingsScreen.kt`, `ui/HistoryScreen.kt`,
+`ui/LanguagePicker.kt`, `ui/Theme.kt`, `ui/TextChange.kt` (typing/highlight animation of the changed
+sentence). `App.kt` has `Graph`, the simple dependency holder (`http`, `settings`, `diag`, `usage`,
+`groq`, `claude`, `transcripts`, `reports`, `engine`, `updates`).
 
 ## 2. Where things stand
 
-- **Latest release: Version 3.1** (tag `v3.1-build17`, asset `Alo-3.1.apk`, 2026-12-15).
-  `appVersion=3.1` in `gradle.properties`.
-- Version 3.0 (2026-12-14) was the full UI upgrade; 3.1 only swapped in the final logo.
-- **Not verified on a phone by Claude:** nothing from 2.5 to 3.1 has been seen running on a device;
-  the user tests on their phone. Screens were checked only through the PC screenshot test (§5).
-- Unit tests: 57 pass (`AsrFilter 3, ClaudeClient 5, Translator 25, Resampler 4, Segmenter 10,
-  TextChange 4, Screens 6`). The Screens suite only does anything when `SCREENSHOTS` is set.
-- Working tree is clean except this file.
+- **Latest release: Version 3.6** (tag `v3.6-build23`, asset `Alo-3.6.apk`, 2026-12-18).
+  `appVersion=3.6` in `gradle.properties`.
+- What changed since 3.1 (the release notes have the detail):
+  - **3.1.1, 3.2** (2026-12-16): dark icon background, then the new logo.
+  - **3.3**: timing and cost on every line, Usage, History, session and crash reports, Claude model
+    "Auto", AAC upload, tests and screen comparison on GitHub, Dependabot.
+  - **3.4**: saved keys encrypted with the Android Keystore; the whole pipeline is unit-tested.
+  - **3.5**: Claude's translation appears word by word.
+  - **3.6**: faster recognition, less Claude cache waste and better language detection, all from the
+    first reports sent by the phone.
+- **Phone checks:** the user tests on their phone, and 3.6 came from those reports. No result for 3.6
+  itself is recorded here. Claude has only seen the screens through the screenshot test (§5).
+- Unit tests: 84 (`AsrFilter 8, ClaudeClient 9, Translator 29, Resampler 4, Segmenter 10, Engine 2,
+  TranscriptStore 4, ClaudeModel 1, SettingsStore 3, TextChange 4, Usage 4, Screens 6`). The Screens
+  suite is skipped unless `SCREENSHOTS` is set.
+- Two Dependabot pull requests were open on 2026-12-23: #1 (`upload-artifact` 7, tests pass) and
+  #2 (Gradle libraries, fails because the new versions need a higher `compileSdk` than 36).
 
 ### Current design (Version 3)
 
@@ -47,38 +62,42 @@ the simple dependency holder (`http`, `settings`, `groq`, `claude`, `engine`, `u
   gradient with a faint warm glow (`Modifier.appBackground()`), gold (`#D5AC37`) **only** on the
   logo, the mic button, the live ring, the chosen-language check. Primary colour is off-white
   ("Paper"), so Material buttons/switches/segmented controls come out neutral, not gold.
-- Home: wordmark top-left (`Wordmark()`), settings gear, and a ⋮ menu (Share, Clear) only when
-  there is a transcript. Empty state = just the logo, no text. Bottom dock = language pill
-  `[From] ⇄ [To]` while idle, live status (`Hearing speech · 4s`, sound quality, mic info) while
-  running, and one round mic button (gold when idle, dark with a gold glow that follows the voice
-  level when live). Banners above the transcript for "Add a Groq key", updates, errors.
+- Home: wordmark top-left (`Wordmark()`), settings gear, and a ⋮ menu (History, Send report; also
+  Share and Clear when there is a transcript). Empty state = just the logo, no text. Bottom dock =
+  language pill `[From] ⇄ [To]` while idle, live status (`Hearing speech · 4s`, sound quality, mic
+  info) while running, and one round mic button (gold when idle, dark with a gold glow that follows
+  the voice level when live). The session's cost shows in the dock while running, and each line can
+  show its timing, model and cost (*Settings → Timing*). Banners above the transcript for "Add a
+  Groq key", microphone permission, a crash report, updates, errors.
 - Language picker: `ModalBottomSheet` with search (`LanguageSheet`).
-- Settings: `LargeTopAppBar`, grouped rounded cards (Translation, Services, Microphone, Display,
-  Updates, Advanced), rows with chevrons opening dialogs (`KeyDialog`, `ChoiceDialog`), **no
-  descriptions anywhere**. Settings slides in/out (`AnimatedContent` in `MainActivity.kt`).
-- Logo: gold "A" with two speech bubbles and a four-point star (source image was
-  `images/5.webp` in the chat; the generated assets are in `app/src/main/res/drawable-*/`:
+- Settings: `LargeTopAppBar`, grouped rounded cards (Translation, Services, Usage, Microphone,
+  Display, Updates, Reports, Advanced), rows with chevrons opening dialogs (`KeyDialog`,
+  `ChoiceDialog`), **no descriptions anywhere**. Settings slides in/out (`AnimatedContent` in
+  `MainActivity.kt`).
+- Logo (since 3.2): two linked speech bubbles, gold and blue, with a star where they meet (the
+  generated assets are in `app/src/main/res/drawable-*/`:
   `ic_launcher_foreground`, `ic_launcher_monochrome`, `ic_notification` per density, and
-  `drawable-nodpi/ic_logo.webp` 520×512 for in-app use). Adaptive icon background is transparent.
+  `drawable-nodpi/ic_logo.webp` 640×429 for in-app use). Adaptive icon background is `#10141B`.
 
 ## 3. Decisions already made (don't re-open)
 
 | Decision | Why |
 |---|---|
 | App name **Alo**, no religious content or Jum'ah wording anywhere | user rebranded; "it's not about الجمعة anymore" |
-| `applicationId` stays `com.jum3a.livetranslate`; `rootProject.name` stays `Jum3aTranslate`; `updateRepo` stays `abdulrahmanalfadaly/jum3a-translator` | installed apps could not update otherwise |
+| `applicationId` stays `com.jum3a.livetranslate`; `rootProject.name` stays `Jum3aTranslate` | a different `applicationId` could not update the installed app; `rootProject.name` only names the build output folder |
+| The old repo name `jum3a-translator` must **never be used for a new repo** | every app up to 3.6 checks for updates at the old name and gets here only through GitHub's rename redirect; a new repo with that name would cut them off. GitHub builds use the repo's current name, so later releases check `Alo` directly; `updateRepo` in `gradle.properties` only matters for PC builds |
 | Releases are built by **GitHub Actions**, not the PC | PC build took ~6 min and made the laptop scream; `scripts/release.ps1` exists but run it only if asked |
-| GitHub does **not** run unit tests | user chose faster builds; the PC test run is the only safety net, so always run it before pushing |
+| GitHub runs the unit tests and renders the screens on every push to `main` and every pull request (`tests.yml`, since 3.3), **separately from the release** | user chose fast builds: `release.yml` doesn't wait for the tests, so a failing test does **not** stop a release. Still run them on the PC before pushing to `main` |
 | Human version numbers ("Version 3.1"), hidden build number only at the end of the tag (`v3.1-build17`) | user hated "Build 9, Build 10…"; the app parses the build number to order releases |
 | Dark theme stays; gold is an accent only; background must have depth, not flat black | user feedback 2026-12-14/15 |
 | **No explanation / helper text in the UI**, ever | user said it "a million times" |
 | Claude prompts stay **minimal**: one short sentence per behaviour, trust the model | standing rule, repeated by user; long rule lists made translations worse |
 | Claude's own remarks (non-translation) go in `[brackets]`; the UI shows them grey italic | user request 2.5 |
 | Typing effect animates only the changed sentence; whole-paragraph fade if most of it changed | user request 2.5 (`ui/TextChange.kt`) |
-| `TalkType` is only GENERAL and LECTURE; KHUTBAH/KULIAH removed, old saved values fall back to GENERAL | rebrand |
+| `TalkType` is only GENERAL and UNIVERSITY (shown as "Lecture"); KHUTBAH/KULIAH removed, old saved values fall back to GENERAL | rebrand |
 | Speed modes FAST / BALANCED / ACCURATE are real pipeline settings (`Pace` enum: segment lengths and pause thresholds) | 2.4 |
 | Multiple queued ASR pieces are merged into one Whisper request (up to 28 s) | fixed the "Recognising…" pile-up and Groq rate-limit hits in 2.5 |
-| Screenshot tests (Robolectric + Roborazzi) exist for checking the UI on the PC; they are gated behind the `SCREENSHOTS` env var and never run on GitHub | user tests on phone; this lets Claude see the screens without an emulator |
+| Screenshot tests (Robolectric + Roborazzi) exist for checking the UI; they only run with the `SCREENSHOTS` env var set, on the PC or in `tests.yml`, which compares them with the last good run on `main` | user tests on phone; this lets Claude see the screens without an emulator |
 
 ## 4. How the user wants you to work
 
@@ -90,8 +109,10 @@ the simple dependency holder (`http`, `settings`, `groq`, `claude`, `engine`, `u
   add the shortest sentence that makes it possible and nothing more. Re-read and cut before pushing.
 - **UI: controls and 1–3-word labels. No sentences.** No hints, no "first time only…", no
   descriptions under settings. Native-app feel, simple and classy.
-- **Every push to `main` is a release** the phone will offer. Bump `appVersion` first (minor for
-  features, patch for fixes). Commits that must not release: add `[skip ci]` to the message.
+- **Every push to `main` is a release** the phone will offer, and so is merging a pull request. Only
+  changes limited to `.md` files or `scripts/` don't release. Bump `appVersion` first (minor for
+  features, patch for fixes). Commits that must not release: add `[skip ci]` to the message (for a
+  pull request, to the merge commit's message); this skips the tests too.
 - They often send a screenshot or an image with a two-word instruction ("change", "fix that").
   Work out the intent from context and act.
 - Keep replies short and plain; they don't want long explanations either.
@@ -104,14 +125,14 @@ Everything below is PowerShell from the project folder.
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 ```
 
-**Run the unit tests** (required before every push):
+**Run the unit tests** (before every push to `main`; GitHub's run doesn't hold up the release):
 
 ```powershell
 .\gradlew.bat testDebugUnitTest --console=plain -q
 ```
 
-Results: `C:\Users\abdul\.gradle-builds\Jum3aTranslate\app\test-results\testDebugUnitTest\*.xml`
-(build output is redirected there; the project folder is on OneDrive).
+Results: `app\build\test-results\testDebugUnitTest\*.xml`. If the project folder is inside OneDrive,
+build output goes to `%USERPROFILE%\.gradle-builds\Jum3aTranslate\` instead.
 
 **Render the screens as PNGs** (only after UI changes; first run downloads Robolectric):
 
@@ -122,6 +143,9 @@ $env:SCREENSHOTS = "C:\some\folder"; .\gradlew.bat testDebugUnitTest --console=p
 Produces `1_home.png … 6_language_sheet.png` from `app/src/test/.../ui/ScreensTest.kt`. Look at
 them (Read the PNGs) and fix what's wrong before shipping. The test renders `HomeContent(...)`
 with fake `EngineState`/`Meter`/`AppSettings`, plus `SettingsScreen` and `LanguageSheet`.
+
+On GitHub, the *Tests* run's summary lists which screens changed, and its `screenshots` and
+`screenshot-diffs` artifacts hold the pictures.
 
 **Release:**
 
@@ -151,8 +175,10 @@ Release tag format: `v{appVersion}-build{N}`, N = highest released build + 1 (CI
   `abdulrahmanalfadaly/jum3a-signing-key`. Never make that repo public.
 - Signing on GitHub uses Actions secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`,
   `KEY_PASSWORD`. Never print or echo them.
-- **API keys** (Groq, Claude) are entered on the phone in Settings and stored there. Never hardcode
+- **Keys** (Groq, Claude, and the GitHub token for reports) are entered on the phone in Settings and
+  stored there, encrypted with the Android Keystore (`settings/KeyCipher.kt`). Never hardcode
   a key, never ship a default Claude key in the APK, never ask the user to paste keys into chat.
+- Reports go only to a **private** repo; the app refuses to upload to a public one. Keep that check.
 - Don't accept third-party licence terms on the user's behalf; don't flip security toggles; don't
   stop a build the user has running.
 
@@ -160,22 +186,30 @@ Release tag format: `v{appVersion}-build{N}`, N = highest released build + 1 (CI
 
 - Kotlin 2.3, AGP 9.1, Jetpack Compose (Material3, BOM 2026.03.01), minSdk 26, compileSdk /
   targetSdk 36, OkHttp 4.12, org.json. Tests: JUnit 4, Robolectric 4.18.1, Roborazzi 1.82.0
-  (`app/build.gradle.kts`).
-- `gradle.properties`: `appVersion`, `updateRepo`, 3 GB heap, build cache on.
+  (versions in `gradle/libs.versions.toml`).
+- `gradle.properties`: `appVersion`, `updateRepo`, `diagRepo`, 3 GB heap, build cache on.
 - `settings/Settings.kt`: `AppSettings` data class (apiKey, claudeKey, claudeModel, talkType,
-  from/to/to2, notes, pace, mic settings, fontScale, showMalay (= show original text),
-  keepScreenOn, autoUpdateCheck). `SettingsStore` exposes `state: StateFlow`, `value`, `update {}`,
-  `reset()`. `settings/Languages.kt`: `Languages.all`, `AUTO`, `find(code)`, `phone()`.
-- `session/Engine.kt`: `EngineState(running, micInfo, lastBoostDb, error, notice, micHint,
-  aiNotice, entries)`, `Entry(id, time, durationMs, asr, source, text, text2, lang, edits,
-  status, error)`, `EntryStatus` QUEUED/TRANSCRIBING/TRANSLATING/WAITING/DONE/FAILED,
-  `Meter(db, thresholdDb, speaking, capturingMs, noiseDb, voiceDb)`. Public: `state`, `meter`,
-  `clear()`, `retry(id)`, `dismissError()`, `exportText()`.
+  from/to/to2, notes, pace, mic settings, fontScale, showMalay (= show original text), keepScreenOn,
+  autoUpdateCheck, showTiming, githubToken, autoSendReports, …). `SettingsStore` exposes `state:
+  StateFlow`, `value`, `update {}`, `reset()`. `settings/Languages.kt`: `Languages.all`, `AUTO`,
+  `find(code)`, `phone()`.
+- `session/Engine.kt`: `EngineState(running, micInfo, lastBoostDb, error, notice, micHint, aiNotice,
+  entries, sessionStarted)`, `Entry(id, time, durationMs, asr, source, text, text2, lang, edits,
+  status, error, timing)`, `LineTiming` (each step's times, models, cost), `EntryStatus`
+  QUEUED/TRANSCRIBING/TRANSLATING/WAITING/DONE/FAILED, `Meter(db, thresholdDb, speaking,
+  capturingMs, noiseDb, voiceDb)`. Public: `state`, `meter`, `start()`, `stop()`, `clear()`,
+  `retry(id)`, `dismissError()`, `exportText()`, `report()`.
+- `session/TranscriptStore.kt`: one JSON file per talk in the app's `files/sessions`; a talk less than
+  an hour old comes back when the app reopens. `usage/Usage.kt`: Claude prices are written in
+  `Prices`, so update them when prices or models change.
 - `update/UpdateManager.kt`: `UpdateState` Idle/Checking/UpToDate/Available/Downloading/Ready/
   Failed; `check(userInitiated)`, `download(release)`, `install(context)`, `dismiss()`.
   Downloads are named `alo-build-N.apk`.
-- Claude models offered in Settings: Opus 5.5 (default), Sonnet 5.5, Haiku 5.5
-  (`ClaudeModel` enum, ids `claude-opus-5-5` etc.).
+- Claude models offered in Settings: Auto (default), Opus 5.5, Sonnet 5.5, Haiku 5.5 (`ClaudeModel`
+  enum, ids `claude-opus-5-5` etc.). Auto follows Speed: Fast → Haiku, Balanced → Sonnet,
+  Accurate → Opus.
+- Claude's prompt cache: only full 10-line blocks of the talk are cached (`talkBlocks`); the
+  unfinished block goes with the new speech.
 - The Claude system prompt lives in `ClaudeInterpreter.system` and is deliberately 3–4 sentences.
 - Icons are generated by a Python/PIL script from a transparent PNG/WebP of the mark: find the
   bounding circle, scale so its radius is 33 dp in the 108 dp adaptive canvas, write WebP per
@@ -188,14 +222,11 @@ Release tag format: `v{appVersion}-build{N}`, N = highest released build + 1 (CI
 
 Nothing is blocked. Likely next requests, in rough order of what the user cares about:
 
-1. **Phone feedback on Version 3.x** — the whole UI was rebuilt on 2026-12-14/15 and only
-   checked via PC renders. Expect small fixes (spacing, sheet behaviour, haptics, glow strength,
-   dark-text slips) once the user tries it.
+1. **Phone feedback on Version 3.6**: check in the next reports that recognition is faster and that
+   Claude's cache is read more than it is written.
 2. Launcher may cache the old icon; a reboot fixes it. Not a code issue.
-3. `Pace.detail` and `MicSource.detail`/`TalkType.detail` strings still exist in `Settings.kt`
-   but are no longer shown; safe to delete when touching that file.
-4. Translation quality / prompt tweaks: keep them minimal (see §4).
-5. Possible user asks seen before: more languages, better Malay recognition, Groq free-quota
+3. Translation quality / prompt tweaks: keep them minimal (see §4).
+4. Possible user asks seen before: more languages, better Malay recognition, Groq free-quota
    handling, export formats. None promised.
 
 ## 9. Memory notes to recreate in the other account
@@ -206,7 +237,7 @@ rules survive:
 - **release-versioning** — human version numbers, bump `appVersion` per release, GitHub builds,
   don't run `release.ps1` unless asked, `[skip ci]` for non-release pushes.
 - **user-working-style** — ship fast, trust Claude, user tests on phone, always run
-  `testDebugUnitTest` before pushing (GitHub doesn't), minimal Claude prompts, commit with `-F`
-  file without BOM, never put keys in app or repo.
+  `testDebugUnitTest` before pushing (GitHub runs it too, but doesn't hold the release), minimal
+  Claude prompts, commit with `-F` file without BOM, never put keys in app or repo.
 - **ui-no-explanations** — no helper text, 1–3-word labels, gold as accent only, background with
   depth, native-app feel.
