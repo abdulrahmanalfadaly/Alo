@@ -122,4 +122,10 @@ object AsrFilter {
     }
 
     private fun isWeak(n: String): Boolean = n in weakPhrases
+
+    /**
+     * The whole piece is one of the short phrases Whisper also invents on near-silence ("you",
+     * "thank you", "شكرا"). The caller decides from how much speech the piece really had.
+     */
+    fun isLoneWeak(text: String): Boolean = isWeak(normalize(text))
 }

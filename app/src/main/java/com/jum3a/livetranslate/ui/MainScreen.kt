@@ -421,7 +421,8 @@ private fun EntryItem(e: Entry, settings: AppSettings, onRetry: (Long) -> Unit) 
         }
     }
 
-    Column(Modifier.fillMaxWidth()) {
+    // A lone "you" or "thank you" over little real speech may have been made up by Whisper: faded.
+    Column(Modifier.fillMaxWidth().alpha(if (e.doubtful) DOUBTFUL_ALPHA else 1f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 listOfNotNull(time, e.lang).joinToString("  ·  "),
@@ -487,6 +488,8 @@ private fun EntryItem(e: Entry, settings: AppSettings, onRetry: (Long) -> Unit) 
         }
     }
 }
+
+private const val DOUBTFUL_ALPHA = 0.4f
 
 /**
  * "1.9–3.8s · ASR 1.2s · Sonnet 2.4s · $0.0021": from the end of the speech to the first translated

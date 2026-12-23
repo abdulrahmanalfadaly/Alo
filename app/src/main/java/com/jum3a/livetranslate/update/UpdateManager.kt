@@ -41,7 +41,12 @@ sealed interface UpdateState {
  */
 class UpdateManager(private val app: Context, private val http: OkHttpClient) {
     private companion object {
-        const val AUTO_CHECK_EVERY_MS = 60 * 60 * 1000L
+        /**
+         * Automatic checks run each time the app comes to the screen; within this time of the last
+         * one the saved answer is used, so switching apps back and forth doesn't ask GitHub again.
+         * (Without a token GitHub allows 60 requests an hour per phone.)
+         */
+        const val AUTO_CHECK_EVERY_MS = 60 * 1000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -57,13 +62,16 @@ class UpdateManager(private val app: Context, private val http: OkHttpClient) {
     fun check(userInitiated: Boolean) {
         val s = _state.value
         if (s is UpdateState.Checking || s is UpdateState.Downloading || s is UpdateState.Ready) return
+        if (!userInitiated && s is UpdateState.Available) return // already offered
         scope.launch {
             _state.value = UpdateState.Checking
             _state.value = try {
                 cleanupOldDownloads()
                 val latest = fetchLatest(force = userInitiated)
                 when {
-                    latest != null && latest.build > currentBuild -> UpdateState.Available(latest)
+                    // An automatic check doesn't offer again a version that was dismissed; "Check" in Settings does.
+                    latest != null && latest.build > currentBuild && (userInitiated || latest.build != dismissedBuild) ->
+                        UpdateState.Available(latest)
                     userInitiated -> UpdateState.UpToDate(currentBuild)
                     else -> UpdateState.Idle
                 }
@@ -73,8 +81,12 @@ class UpdateManager(private val app: Context, private val http: OkHttpClient) {
         }
     }
 
+    /** The version the user closed the banner of, so automatic checks don't keep offering it. */
+    @Volatile private var dismissedBuild = 0
+
     fun dismiss() {
         val s = _state.value
+        if (s is UpdateState.Available) dismissedBuild = s.release.build
         if (s !is UpdateState.Downloading) _state.value = UpdateState.Idle
     }
 
@@ -140,7 +152,7 @@ class UpdateManager(private val app: Context, private val http: OkHttpClient) {
     }
 
     /**
-     * The newest release. Automatic checks within an hour of the last one use the saved answer;
+     * The newest release. Automatic checks within a minute of the last one use the saved answer;
      * otherwise GitHub is asked with the saved ETag, and an unchanged answer doesn't count
      * against its hourly limit.
      */

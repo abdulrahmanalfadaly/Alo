@@ -105,6 +105,11 @@ data class Entry(
     val status: EntryStatus = EntryStatus.QUEUED,
     val error: String? = null,
     val timing: LineTiming? = null,
+    /**
+     * Only a short phrase Whisper often invents ("you", "thank you") over little real speech: it may
+     * not have been said, so it is shown faded.
+     */
+    val doubtful: Boolean = false,
 ) {
     val hasTranslation: Boolean get() = !text.isNullOrBlank() || !text2.isNullOrBlank()
     val pending: Boolean
@@ -171,6 +176,8 @@ class Engine(
 
     /** Each piece's audio (16 kHz PCM) until it has been recognised. */
     private val audio = ConcurrentHashMap<Long, ShortArray>()
+    /** How much of each piece was speech (ms), to judge a lone "you" or "thank you" from Whisper. */
+    private val speechMs = ConcurrentHashMap<Long, Int>()
     private val asrQueue = Channel<Long>(Channel.UNLIMITED)
     private val mtQueue = Channel<Long>(Channel.UNLIMITED)
     private val ids = AtomicLong(0)
@@ -241,6 +248,7 @@ class Engine(
 
     fun clear() {
         audio.clear()
+        speechMs.clear()
         lastSpeech = ""
         synchronized(detected) { detected.clear() }
         carry = ""
@@ -528,10 +536,12 @@ class Engine(
         while (audio.size >= MAX_BACKLOG) {
             val oldest = audio.keys.minOrNull() ?: break
             audio.remove(oldest)
+            speechMs.remove(oldest)
             diag.log("seg", "#$oldest skipped: backlog full")
             updateEntry(oldest) { it.copy(status = EntryStatus.FAILED, error = "Skipped · too far behind") }
         }
         audio[id] = norm.pcm
+        speechMs[id] = seg.speechMs
         diag.log("seg", "#$id ${seg.durationMs} ms · speech ${seg.speechMs} ms · gain ${"%+.0f".format(norm.gainDb)} dB")
         _state.update {
             it.copy(
@@ -600,6 +610,7 @@ class Engine(
             val result = recognizer.transcribe(s.apiKey, pcm, AudioCapture.SAMPLE_RATE, prompt, asrLanguage)
             val asrEnd = System.currentTimeMillis()
             batch.forEach { audio.remove(it) }
+            val pieceSpeechMs = batch.sumOf { speechMs.remove(it) ?: 0 }
             // The merged pieces become one line.
             val pieces = batch.mapNotNull { find(it) }
             if (batch.size > 1) batch.drop(1).forEach { removeEntry(it) }
@@ -625,6 +636,16 @@ class Engine(
                 removeEntry(id)
                 return
             }
+            // A lone "you" / "thank you": dropped when there was hardly any speech (Whisper made it up
+            // from noise), shown faded when there was a little, kept as it is when clearly spoken.
+            val spoken = pieceSpeechMs
+            val lone = AsrFilter.isLoneWeak(text)
+            if (lone && spoken < MADE_UP_SPEECH_MS) {
+                diag.log("asr", "#$id dropped \"$text\": only $spoken ms of speech")
+                removeEntry(id)
+                return
+            }
+            val doubtful = lone && spoken < DOUBTFUL_SPEECH_MS
             lastSpeech = text
             val lang = if (s.fromLanguage == null) {
                 (Languages.byName(result.asr.language) ?: Languages.find(asrLanguage))?.also { l ->
@@ -636,7 +657,7 @@ class Engine(
             } else {
                 null
             }
-            updateEntry(id) { it.copy(asr = text, source = text, lang = lang, status = EntryStatus.TRANSLATING) }
+            updateEntry(id) { it.copy(asr = text, source = text, lang = lang, status = EntryStatus.TRANSLATING, doubtful = doubtful) }
             mtQueue.send(id)
         } catch (e: CancellationException) {
             throw e
@@ -1069,6 +1090,10 @@ class Engine(
         /** Pieces sent together in one recognition request: at most 28 s of audio. */
         private const val MAX_MERGE_SAMPLES = AudioCapture.SAMPLE_RATE * 28
         private const val MERGE_GAP_MS = 300
+        /** A lone "you" / "thank you" over less speech than this is taken as made up by Whisper and dropped… */
+        private const val MADE_UP_SPEECH_MS = 600
+        /** …and over less than this it is shown faded. */
+        private const val DOUBTFUL_SPEECH_MS = 1_200
         /** Held-back speech is translated on its own once the speaker has been quiet this long… */
         private const val CARRY_QUIET_MS = 3_000L
         /** …or once it has waited this long in any case. */

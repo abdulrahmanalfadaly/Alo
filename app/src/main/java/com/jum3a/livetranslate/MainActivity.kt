@@ -97,8 +97,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (savedInstanceState == null && Graph.settings.value.autoUpdateCheck) {
-            Graph.updates.check(userInitiated = false)
-        }
+    }
+
+    /** Every time the app comes to the screen, look for a new version (a new one is offered at once). */
+    override fun onStart() {
+        super.onStart()
+        if (Graph.settings.value.autoUpdateCheck) Graph.updates.check(userInitiated = false)
     }
 }

@@ -113,6 +113,44 @@ class EngineTest {
     }
 
     @Test
+    fun `a lone "you" over near-silence is dropped, over a little speech faded, and kept when clearly spoken`() {
+        val heard = listOf("you", "Thank you.", "Thank you.")
+        val speech = object : SpeechToText {
+            var calls = 0
+            override suspend fun transcribe(apiKey: String, audio: ByteArray, fileName: String, model: String, language: String?, prompt: String?): AsrResult {
+                val text = heard[calls++]
+                return AsrResult(text, listOf(AsrSegment(text, 0.02, -0.2, 1.3)), "english")
+            }
+        }
+        val echo = object : ChatBackend {
+            override suspend fun chat(
+                apiKey: String, model: String, system: String, user: String,
+                temperature: Double, maxTokens: Int, responseFormat: JSONObject?,
+            ): String {
+                val said = Regex("NEW: (.*)").find(user)!!.groupValues[1].trim()
+                return JSONObject().put("source", said).put("translation", "AR: $said").put("carry", "").toString()
+            }
+        }
+        val settings = SettingsStore(context, PlainCipher())
+        settings.update { it.copy(apiKey = "gsk_test", claudeKey = "", from = "en", to = "ar", to2 = "") }
+        val e = Engine(
+            context, settings, echo, speech, null, Diagnostics(tmp.newFolder(), "test"), UsageMeter(null),
+            TranscriptStore(tmp.newFolder("sessions"), tmp.newFolder("transcripts")), null,
+        ).also { it.recognizer.useAac = false }
+
+        e.onSegment(piece(500, 0), 1_000_000)
+        waitFor(e, "the made-up word to go") { st -> speech.calls == 1 && st.entries.isEmpty() }
+        e.onSegment(piece(900, 2_000), 1_000_000)
+        waitFor(e, "the faded line") { st -> st.entries.count { it.status == EntryStatus.DONE } == 1 }
+        e.onSegment(piece(2_000, 4_000), 1_000_000)
+        waitFor(e, "the clear line") { st -> st.entries.count { it.status == EntryStatus.DONE } == 2 }
+
+        val lines = e.state.value.entries
+        assertEquals(listOf("Thank you.", "Thank you."), lines.map { it.source })
+        assertEquals(listOf(true, false), lines.map { it.doubtful })
+    }
+
+    @Test
     fun `the transcript is saved as it goes and comes back after the app is closed`() {
         val store = TranscriptStore(tmp.newFolder("sessions"), tmp.newFolder("transcripts"))
         val e = engine(store)

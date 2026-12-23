@@ -107,6 +107,7 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
             put("edits", e.edits)
             put("status", e.status.name)
             e.error?.let { put("error", it) }
+            if (e.doubtful) put("doubtful", true)
             e.timing?.let { t ->
                 put(
                     "timing",
@@ -133,6 +134,7 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
             edits = j.optInt("edits"),
             status = runCatching { EntryStatus.valueOf(j.optString("status")) }.getOrDefault(EntryStatus.DONE),
             error = j.optString("error").ifEmpty { null },
+            doubtful = j.optBoolean("doubtful"),
             timing = j.optJSONObject("timing")?.let { t ->
                 LineTiming(
                     spokenEnd = t.optLong("spokenEnd"), audioMs = t.optLong("audioMs"),
