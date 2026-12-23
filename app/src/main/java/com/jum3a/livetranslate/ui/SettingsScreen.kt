@@ -547,6 +547,10 @@ private fun ReportsGroup(s: AppSettings, store: SettingsStore) {
     val reports = Graph.reports
     val status by reports.status.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var deleted by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     Group("Reports") {
         NavRow("GitHub", keyLabel(s.githubToken)) { editing = true }
         if (s.githubToken.isNotBlank()) {
@@ -573,6 +577,50 @@ private fun ReportsGroup(s: AppSettings, store: SettingsStore) {
                 modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp),
             )
         }
+        RowDivider()
+        ActionRow("Delete all reports", if (deleting) "Deleting" else "Delete") {
+            if (!deleting) confirmDelete = true
+        }
+        deleted?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp),
+            )
+        }
+    }
+    if (confirmDelete) {
+        val online = s.githubToken.isNotBlank()
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = SheetColor,
+            title = { Text("Delete all reports?") },
+            text = {
+                Text(
+                    if (online) {
+                        "This deletes the reports and the event log on this phone, and the uploaded reports in " +
+                            "${reports.repo} (diagnostics/reports). It can't be undone. GitHub still keeps old " +
+                            "copies in the repository's history."
+                    } else {
+                        "This deletes the reports and the event log on this phone. It can't be undone. " +
+                            "Reports already on GitHub stay there until you add a token and delete again."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    deleting = true
+                    deleted = null
+                    scope.launch {
+                        deleted = runCatching { reports.deleteAll() }.getOrElse { it.message ?: "Delete failed" }
+                        deleting = false
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
     }
     if (editing) {
         KeyDialog(

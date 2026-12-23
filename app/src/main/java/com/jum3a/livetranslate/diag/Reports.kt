@@ -7,6 +7,7 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -115,6 +116,95 @@ class Reports(
         return target
     }
 
+    /**
+     * Deletes every report: the ones on the phone (waiting and sent), the event log, and, with a token,
+     * the uploaded copies under diagnostics/reports in [repo], in one commit marked [skip ci] so it
+     * starts no release or test run. Old versions stay in the repository's git history.
+     * Returns a line for the screen.
+     */
+    suspend fun deleteAll(): String = scope.async {
+        // Runs in this class's scope, so leaving the screen doesn't stop it halfway.
+        mutex.withLock {
+            val onPhone = diag.clear()
+            _status.value = Status.Idle
+            val token = token()
+            if (token.isBlank()) return@withLock "Deleted $onPhone on this phone"
+            try {
+                ensureRepo(token)
+                val online = deleteUploaded(token)
+                diag.log("report", "deleted $onPhone on phone, $online in $repo")
+                "Deleted $onPhone on this phone and $online on GitHub"
+            } catch (e: Exception) {
+                diag.log("report", "delete on GitHub failed: ${e.message}")
+                "Deleted $onPhone on this phone. GitHub: ${e.message ?: "failed"}. Tap Delete to retry."
+            }
+        }
+    }.await()
+
+    /** Removes every file under [DIR] on the default branch in one commit; returns how many. */
+    private fun deleteUploaded(token: String): Int {
+        val branch = call(get("$API/repos/$repo", token)).optString("default_branch").ifBlank { "main" }
+        repeat(3) {
+            val head = call(get("$API/repos/$repo/git/ref/heads/$branch", token)).getJSONObject("object").getString("sha")
+            val root = call(get("$API/repos/$repo/git/commits/$head", token)).getJSONObject("tree").getString("sha")
+            // Walk down to diagnostics/reports, then list everything below it.
+            var tree: String? = root
+            for (part in DIR.split('/')) tree = tree?.let { subtree(token, it, part) }
+            if (tree == null) return 0
+            val listing = call(get("$API/repos/$repo/git/trees/$tree?recursive=1", token))
+            if (listing.optBoolean("truncated")) throw IOException("Too many reports to delete at once")
+            val entries = listing.getJSONArray("tree")
+            val gone = org.json.JSONArray()
+            for (i in 0 until entries.length()) {
+                val e = entries.getJSONObject(i)
+                if (e.optString("type") != "blob") continue
+                gone.put(
+                    JSONObject().put("path", "$DIR/${e.getString("path")}").put("mode", e.getString("mode"))
+                        .put("type", "blob").put("sha", JSONObject.NULL),
+                )
+            }
+            if (gone.length() == 0) return 0
+            val newTree = call(
+                post("$API/repos/$repo/git/trees", token, JSONObject().put("base_tree", root).put("tree", gone)),
+                denied = noWrite,
+            ).getString("sha")
+            val commit = call(
+                post(
+                    "$API/repos/$repo/git/commits", token,
+                    JSONObject().put("message", "Delete Alo reports [skip ci]").put("tree", newTree)
+                        .put("parents", org.json.JSONArray().put(head)),
+                ),
+                denied = noWrite,
+            ).getString("sha")
+            // Not forced: if someone pushed in between, GitHub refuses (422) and we try again on the new head.
+            val moved = runCatching {
+                call(
+                    Request.Builder().url("$API/repos/$repo/git/refs/heads/$branch").github(token)
+                        .patch(JSONObject().put("sha", commit).put("force", false).toString().toRequestBody(JSON))
+                        .build(),
+                    denied = noWrite,
+                )
+            }
+            if (moved.isSuccess) return gone.length()
+            if (moved.exceptionOrNull()?.message?.startsWith("GitHub refused") != true) throw moved.exceptionOrNull()!!
+        }
+        throw IOException("$branch kept changing, try again")
+    }
+
+    private fun subtree(token: String, tree: String, name: String): String? {
+        val entries = call(get("$API/repos/$repo/git/trees/$tree", token)).getJSONArray("tree")
+        for (i in 0 until entries.length()) {
+            val e = entries.getJSONObject(i)
+            if (e.optString("path") == name && e.optString("type") == "tree") return e.getString("sha")
+        }
+        return null
+    }
+
+    private fun get(url: String, token: String) = Request.Builder().url(url).github(token).get().build()
+
+    private fun post(url: String, token: String, body: JSONObject) =
+        Request.Builder().url(url).github(token).post(body.toString().toRequestBody(JSON)).build()
+
     /** A share sheet for a report, for sending it without GitHub. */
     fun shareIntent(file: File): Intent {
         val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
@@ -188,6 +278,7 @@ class Reports(
     companion object {
         private const val API = "https://api.github.com"
         private const val KEEP_SENT = 30
+        private val JSON = "application/json".toMediaType()
         /** Folder in the repository; release.yml and tests.yml ignore pushes that touch only it. */
         private const val DIR = "diagnostics/reports"
 

@@ -60,6 +60,17 @@ class Diagnostics(private val dir: File, private val appVersion: String) {
 
     fun recent(count: Int): List<String> = synchronized(lock) { ring.toList().takeLast(count).map { it.line } }
 
+    /** Deletes the event log (in memory and in files) and every saved report on the phone; returns how many reports went. */
+    fun clear(): Int = synchronized(lock) {
+        ring.clear()
+        runCatching { writer?.close() }
+        writer = null
+        listOf(logFile, File(dir, "log.1.txt")).forEach { it.delete() }
+        listOf(pendingDir, File(dir, "sent")).sumOf { d ->
+            d.listFiles()?.count { it.isFile && it.delete() } ?: 0
+        }
+    }
+
     /** Writes a crash report before the app dies, then lets Android handle the crash as usual. */
     fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
