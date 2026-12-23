@@ -3,7 +3,7 @@
 #   winget install --id GitHub.cli -e
 #   gh auth login --web --git-protocol https
 param(
-    [string]$Repo = "abdulrahmanalfadaly/jum3a-translator"
+    [string]$Repo = "abdulrahmanalfadaly/Alo"
 )
 # Not "Stop": in Windows PowerShell 5.1 that turns any stderr line from gh/git into a crash.
 # Every native call below is checked through $LASTEXITCODE instead.

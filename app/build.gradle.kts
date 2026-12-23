@@ -19,7 +19,7 @@ val buildNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 1
 val appVersion = System.getenv("APP_VERSION")?.takeIf { it.isNotBlank() } ?: (findProperty("appVersion") as String?) ?: "1.0"
 val updateRepo = System.getenv("GITHUB_REPOSITORY")
     ?: (findProperty("updateRepo") as String?)
-    ?: "abdulrahmanalfadaly/jum3a-translator"
+    ?: "abdulrahmanalfadaly/Alo"
 // Private repository where the app uploads its session and crash reports (with the user's own token).
 val diagRepo = (findProperty("diagRepo") as String?) ?: "abdulrahmanalfadaly/alo-diagnostics"
 
