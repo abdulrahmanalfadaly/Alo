@@ -52,4 +52,16 @@ class UsageTest {
         assertEquals("$0.0042", UsageMeter.money(0.0042))
         assertTrue(UsageMeter.minutes(150_000) == "2 min")
     }
+
+    @Test
+    fun `cut-off requests are counted and kept`() {
+        var t = UsageTotals()
+        t = t.add(CallUsage("claude-sonnet-5-6", cutOff = true))
+        t = t.add(CallUsage("claude-sonnet-5-6", inputTokens = 10, costUsd = 0.001))
+        assertEquals(1L, t.cutOff)
+        assertEquals(2L, t.calls)
+        assertEquals(t, UsageTotals.fromJson(t.toJson().toString()))
+        // Totals saved by older versions have no cut-off count.
+        assertEquals(0L, UsageTotals.fromJson("""{"claude-opus-5-5":{"calls":3,"cost":0.5}}""").cutOff)
+    }
 }

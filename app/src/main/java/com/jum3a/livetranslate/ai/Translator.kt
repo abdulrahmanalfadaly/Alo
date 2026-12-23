@@ -29,7 +29,10 @@ class Translator(
     /** Use Claude for this request (the user's own key and chosen model). */
     data class ClaudeChoice(val apiKey: String, val model: String)
 
-    /** Called after every successful AI request (translations and summaries), for the usage meter. */
+    /**
+     * Called for every AI request that may be billed (translations and summaries), for the usage
+     * meter: also a Claude request that was declined, cut off or abandoned, and each retry.
+     */
     @Volatile var onUsage: ((CallUsage) -> Unit)? = null
 
     /** Why Claude isn't being used right now (shown to the user), or null when all is well. */
@@ -99,6 +102,8 @@ class Translator(
         val revisesPrevious: Boolean get() = !revised.isNullOrBlank() || !revised2.isNullOrBlank()
     }
 
+    private fun count(usage: List<CallUsage>) = usage.forEach { onUsage?.invoke(it) }
+
     private val deadModels: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val coolUntil = ConcurrentHashMap<String, Long>()
     /** Models that rejected a JSON schema / JSON mode: use the next simpler output format for them. */
@@ -134,9 +139,14 @@ class Translator(
         }
         val id = "${choice.apiKey}|${choice.model}"
         if (id == claudeRejected || System.currentTimeMillis() < claudeCoolUntil) return null
+        val started = System.currentTimeMillis()
         return try {
             // Claude gets only a few lines of instruction and the whole talk so far, and works out the rest itself.
-            val result = ClaudeInterpreter(api).interpret(
+            // Counted as soon as Claude answers, before the answer is read, so nothing billed is missed.
+            val interpreter = ClaudeInterpreter(api).also { i ->
+                i.onReply = { reply -> count(ClaudeInterpreter.billed(reply, choice.model, System.currentTimeMillis() - started)) }
+            }
+            val result = interpreter.interpret(
                 choice.apiKey, choice.model, req.setting, if (req.fromChosen) req.from else "", req.targets,
                 history = req.history.ifEmpty { req.previous },
                 carry = req.carry, speech = req.speech,
@@ -147,11 +157,11 @@ class Translator(
                 onPartial = onPartial,
             )
             claudeProblem = null
-            result.usage?.let { onUsage?.invoke(it) }
             result
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: ClaudeException) {
+            count(e.spent)
             when (e.kind) {
                 ClaudeException.Kind.AUTH -> {
                     claudeRejected = id
@@ -213,11 +223,16 @@ class Translator(
         val api = claude
         if (api != null && claudeChoice != null && claudeChoice.apiKey.isNotBlank()) {
             val started = System.currentTimeMillis()
-            val viaClaude = runCatching {
+            val viaClaude = try {
                 val reply = api.complete(claudeChoice.apiKey, SUMMARY_CLAUDE_MODEL, SUMMARY_SYSTEM, emptyList(), user, "low", 20_000)
-                onUsage?.invoke(ClaudeInterpreter.usageOf(reply, SUMMARY_CLAUDE_MODEL, System.currentTimeMillis() - started))
+                count(ClaudeInterpreter.billed(reply, SUMMARY_CLAUDE_MODEL, System.currentTimeMillis() - started))
                 reply.text.trim()
-            }.getOrNull()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                (e as? ClaudeException)?.let { count(it.spent) }
+                null
+            }
             if (!viaClaude.isNullOrBlank()) return viaClaude.take(900)
         }
         return runCatching {

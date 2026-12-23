@@ -46,7 +46,10 @@ object SessionReport {
                 val formats = timings.mapNotNull { it.uploadFormat }.groupingBy { it }.eachCount()
                 appendLine("- Uploaded: ${bytes / 1024} KB (${formats.entries.joinToString { "${it.value} ${it.key}" }})")
             }
-            appendLine("- Cost: ${UsageMeter.money(usage.cost)} (this session, all requests)")
+            appendLine(
+                "- Cost: ${UsageMeter.money(usage.cost)} (this session, all requests, refused and retried ones too)" +
+                    if (usage.cutOff > 0) " · ${usage.cutOff} Claude requests cut off, cost not fully known" else "",
+            )
             if (!usage.isEmpty) {
                 appendLine()
                 appendLine("| Model | Calls | Input | Cache read | Cache write | Output | Audio | Cost |")

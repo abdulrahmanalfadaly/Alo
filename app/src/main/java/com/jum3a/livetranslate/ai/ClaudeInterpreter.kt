@@ -240,10 +240,20 @@ class ClaudeInterpreter(private val api: ClaudeBackend) {
                 outputTokens = reply.outputTokens,
                 cacheReadTokens = reply.cacheReadTokens,
                 cacheWriteTokens = reply.cacheWriteTokens,
-                costUsd = Prices.claudeCost(model, reply.inputTokens, reply.cacheWriteTokens, reply.cacheReadTokens, reply.outputTokens),
+                // The whole bill when the backend itemizes it (declined attempts, retries), so a
+                // line's cost matches what the usage meter counts for it.
+                costUsd = if (reply.spent.isNotEmpty()) {
+                    reply.spent.sumOf { it.costUsd }
+                } else {
+                    Prices.claudeCost(model, reply.inputTokens, reply.cacheWriteTokens, reply.cacheReadTokens, reply.outputTokens)
+                },
                 ms = ms,
             )
         }
+
+        /** What to count in the usage meter for [reply]: each billed attempt, per model. */
+        fun billed(reply: ClaudeBackend.Reply, requested: String, ms: Long): List<CallUsage> =
+            reply.spent.ifEmpty { listOf(usageOf(reply, requested, ms)) }
         /** Lines per cached block of the talk so far. */
         const val BLOCK = 10
         private val TAG = Regex("</?(new|new2|previous|previous2)>")

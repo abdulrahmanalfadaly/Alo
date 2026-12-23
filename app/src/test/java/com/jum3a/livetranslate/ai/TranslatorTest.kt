@@ -404,6 +404,48 @@ class TranslatorTest {
     }
 
     @Test
+    fun `a refused or abandoned Claude request still goes into the usage meter`() = runBlocking {
+        val groq = FakeBackend(
+            { """{"source":"a","translation":"From Groq.","carry":""}""" },
+            { """{"source":"b","translation":"From Groq too.","carry":""}""" },
+        )
+        val refused = ClaudeClient.usageOf("claude-opus-5-5", 1_000, 0, 0, 10)
+        val claude = FakeClaude(
+            { throw ClaudeException(ClaudeException.Kind.REFUSED, "declined").apply { spent = listOf(refused) } },
+            {
+                throw ClaudeException(ClaudeException.Kind.NETWORK, "Claude took too long to answer")
+                    .apply { spent = listOf(com.jum3a.livetranslate.usage.CallUsage("claude-opus-5-5", cutOff = true)) }
+            },
+        )
+        val counted = mutableListOf<com.jum3a.livetranslate.usage.CallUsage>()
+        val t = Translator(groq, claude, sleep = {}).also { it.onUsage = { c -> counted += c } }
+        t.translate("k", models, request(), choice)
+        t.translate("k", models, request(), Translator.ClaudeChoice("sk-ant-test2", "claude-opus-5-5"))
+        val claudeCalls = counted.filter { it.isClaude }
+        assertEquals(2, claudeCalls.size)
+        assertEquals(refused.costUsd, claudeCalls[0].costUsd, 1e-12)
+        assertTrue(claudeCalls[1].cutOff)
+    }
+
+    @Test
+    fun `a Claude answer is counted once, with every attempt it was billed for`() = runBlocking {
+        val declined = ClaudeClient.usageOf("claude-sonnet-5-6", 500, 0, 0, 0)
+        val answered = ClaudeClient.usageOf("claude-sonnet-5", 500, 0, 0, 40)
+        val claude = object : ClaudeBackend {
+            override suspend fun complete(
+                apiKey: String, model: String, system: String, cached: List<String>, fresh: String, effort: String, timeoutMs: Long,
+                onText: ((String) -> Unit)?,
+            ) = ClaudeBackend.Reply("<new>Hello.</new>", 500, 0, 0, 40, "claude-sonnet-5", spent = listOf(declined, answered))
+            override suspend fun checkKey(apiKey: String) = Unit
+        }
+        val counted = mutableListOf<com.jum3a.livetranslate.usage.CallUsage>()
+        val t = Translator(FakeBackend(), claude, sleep = {}).also { it.onUsage = { c -> counted += c } }
+        val r = t.translate("k", models, request(), Translator.ClaudeChoice("sk-ant-test", "claude-sonnet-5-6"))
+        assertEquals(listOf("claude-sonnet-5-6", "claude-sonnet-5"), counted.map { it.model })
+        assertEquals(declined.costUsd + answered.costUsd, r.usage!!.costUsd, 1e-12)
+    }
+
+    @Test
     fun `without a Claude key only Groq is used`() = runBlocking {
         val groq = FakeBackend({ """{"source":"a","translation":"From Groq.","carry":""}""" })
         val claude = FakeClaude()

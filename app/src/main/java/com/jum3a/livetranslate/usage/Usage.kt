@@ -21,6 +21,11 @@ data class CallUsage(
     val costUsd: Double = 0.0,
     /** How long the request took. */
     val ms: Long = 0,
+    /**
+     * The request was abandoned or cut off (timeout, dropped connection) after Claude got it. Claude
+     * may still bill it; the tokens above are only what arrived before it stopped, often none.
+     */
+    val cutOff: Boolean = false,
 ) {
     val isClaude: Boolean get() = model.startsWith("claude")
 }
@@ -41,6 +46,7 @@ object Prices {
         model.startsWith("claude-opus-5") || model.startsWith("claude-opus-4") -> Rate(5.0, 6.25, 0.50, 25.0)
         model.startsWith("claude-sonnet-5") -> Rate(2.0, 2.5, 0.20, 10.0)
         model.startsWith("claude-fable-5-2") -> Rate(8.0, 10.0, 0.20, 40.0)
+        model.startsWith("claude-fable-5-1") -> Rate(10.0, 12.5, 0.25, 50.0)
         model.startsWith("claude-fable") -> Rate(10.0, 12.5, 1.0, 50.0)
         else -> null
     }
@@ -61,22 +67,27 @@ data class ModelUse(
     val output: Long = 0,
     val audioMs: Long = 0,
     val cost: Double = 0.0,
+    /** Requests that were cut off: their cost is at most partly in [cost]. */
+    val cutOff: Long = 0,
 ) {
     operator fun plus(o: ModelUse) = ModelUse(
         calls + o.calls, input + o.input, cacheRead + o.cacheRead, cacheWrite + o.cacheWrite,
-        output + o.output, audioMs + o.audioMs, cost + o.cost,
+        output + o.output, audioMs + o.audioMs, cost + o.cost, cutOff + o.cutOff,
     )
 
     fun toJson(): JSONObject = JSONObject()
         .put("calls", calls).put("in", input).put("cr", cacheRead).put("cw", cacheWrite)
-        .put("out", output).put("audioMs", audioMs).put("cost", cost)
+        .put("out", output).put("audioMs", audioMs).put("cost", cost).put("cut", cutOff)
 
     companion object {
-        fun of(c: CallUsage) = ModelUse(1, c.inputTokens, c.cacheReadTokens, c.cacheWriteTokens, c.outputTokens, c.audioMs, c.costUsd)
+        fun of(c: CallUsage) = ModelUse(
+            1, c.inputTokens, c.cacheReadTokens, c.cacheWriteTokens, c.outputTokens, c.audioMs, c.costUsd,
+            if (c.cutOff) 1 else 0,
+        )
 
         fun fromJson(j: JSONObject) = ModelUse(
             j.optLong("calls"), j.optLong("in"), j.optLong("cr"), j.optLong("cw"),
-            j.optLong("out"), j.optLong("audioMs"), j.optDouble("cost", 0.0),
+            j.optLong("out"), j.optLong("audioMs"), j.optDouble("cost", 0.0), j.optLong("cut"),
         )
     }
 }
@@ -86,6 +97,7 @@ data class UsageTotals(val models: Map<String, ModelUse> = emptyMap()) {
     val cost: Double get() = models.values.sumOf { it.cost }
     val audioMs: Long get() = models.values.sumOf { it.audioMs }
     val calls: Long get() = models.values.sumOf { it.calls }
+    val cutOff: Long get() = models.values.sumOf { it.cutOff }
     val isEmpty: Boolean get() = models.isEmpty()
 
     fun add(c: CallUsage): UsageTotals =
@@ -115,7 +127,9 @@ data class GroqLimit(
 
 /**
  * Counts every AI request: this session (since the transcript was last cleared), today, this month
- * and all time. Kept on the phone only.
+ * and all time. Kept on the phone only, so it knows nothing of what the same Claude key spent before
+ * Version 3.3 (when counting began), on another phone or in other apps. Claude's own bill is the
+ * Claude Console's ([BILLING_URL]).
  */
 class UsageMeter(context: Context?) {
     private val prefs = context?.getSharedPreferences("usage", Context.MODE_PRIVATE)
@@ -169,6 +183,9 @@ class UsageMeter(context: Context?) {
     }
 
     companion object {
+        /** Where the Claude key's real balance and spending are. */
+        const val BILLING_URL = "https://platform.claude.com/settings/billing"
+
         private val DAY = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
 
         /** "$0.0042", "$0.42", "$12.30". */

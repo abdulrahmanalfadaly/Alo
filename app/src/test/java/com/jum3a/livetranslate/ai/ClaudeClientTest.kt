@@ -182,4 +182,65 @@ class ClaudeClientTest {
         assertTrue(ClaudeClient.body("claude-haiku-5-5", "s", emptyList(), "f", "low", false, stream = true).getBoolean("stream"))
         assertFalse(ClaudeClient.body("claude-haiku-5-5", "s", emptyList(), "f", "low", false).has("stream"))
     }
+
+    @Test
+    fun `after a fallback every model that ran is billed at its own price`() {
+        val usage = ClaudeClient.usageFromBody(
+            """{"model":"claude-sonnet-5","stop_reason":"end_turn","content":[],
+             "usage":{"input_tokens":400,"output_tokens":200,"iterations":[
+               {"type":"message","model":"claude-sonnet-5-6","input_tokens":500,"output_tokens":50,"cache_read_input_tokens":1000,"cache_creation_input_tokens":0},
+               {"type":"fallback_message","model":"claude-sonnet-5","input_tokens":400,"output_tokens":200,"cache_read_input_tokens":0,"cache_creation_input_tokens":100}]}}""",
+            "claude-sonnet-5-6",
+        )
+        assertEquals(listOf("claude-sonnet-5-6", "claude-sonnet-5"), usage.map { it.model })
+        // Sonnet 5.6: $2 in, $0.10 cache read, $10 out. Sonnet 5: $2 in, $2.50 cache write, $10 out.
+        assertEquals((500 * 2.0 + 1000 * 0.10 + 50 * 10.0) / 1e6, usage[0].costUsd, 1e-12)
+        assertEquals((400 * 2.0 + 100 * 2.5 + 200 * 10.0) / 1e6, usage[1].costUsd, 1e-12)
+    }
+
+    @Test
+    fun `a refused answer is still counted, since Claude may bill it`() {
+        val body = """{"model":"claude-opus-5-6","stop_reason":"refusal","content":[],"usage":{"input_tokens":300,"output_tokens":20}}"""
+        val usage = ClaudeClient.usageFromBody(body, "claude-opus-5-6").single()
+        assertEquals(300, usage.inputTokens)
+        assertEquals((300 * 4.0 + 20 * 20.0) / 1e6, usage.costUsd, 1e-12)
+        assertTrue(ClaudeClient.usageFromBody("not json", "claude-opus-5-6").isEmpty())
+    }
+
+    @Test
+    fun `a stream counts what it reported, also when it is cut off or refused`() {
+        val start = """{"type":"message_start","message":{"model":"claude-sonnet-5-6","usage":{"input_tokens":40,"cache_read_input_tokens":2000,"cache_creation_input_tokens":300,"output_tokens":1}}}"""
+        // Nothing arrived yet: nothing known to count.
+        assertTrue(StreamReader {}.spent("claude-sonnet-5-6").isEmpty())
+
+        val cut = StreamReader {}
+        events(start, """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"<new>Hal"}}""").forEach(cut::line)
+        val partial = cut.spent("claude-sonnet-5-6", cutOff = true).single()
+        assertTrue(partial.cutOff)
+        assertEquals(2000, partial.cacheReadTokens)
+        assertEquals(300, partial.cacheWriteTokens)
+
+        val refused = StreamReader {}
+        events(
+            start,
+            """{"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":15}}""",
+            """{"type":"message_stop"}""",
+        ).forEach(refused::line)
+        val billed = refused.spent("claude-sonnet-5-6").single()
+        assertEquals(15, billed.outputTokens)
+        assertEquals((40 * 2.0 + 2000 * 0.10 + 300 * 2.5 + 15 * 10.0) / 1e6, billed.costUsd, 1e-12)
+    }
+
+    @Test
+    fun `a streamed fallback reads every attempt from the closing event`() {
+        val r = StreamReader {}
+        events(
+            """{"type":"message_start","message":{"model":"claude-opus-5-6","usage":{"input_tokens":10,"output_tokens":1}}}""",
+            """{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":11,"output_tokens":20,"iterations":[
+              {"type":"message","model":"claude-opus-5-6","input_tokens":10,"output_tokens":5},
+              {"type":"fallback_message","model":"claude-opus-4-8","input_tokens":11,"output_tokens":20}]}}""".replace("\n", "").replace(Regex("\\s+"), " "),
+            """{"type":"message_stop"}""",
+        ).forEach(r::line)
+        assertEquals(listOf("claude-opus-5-6", "claude-opus-4-8"), r.spent("claude-opus-5-6").map { it.model })
+    }
 }

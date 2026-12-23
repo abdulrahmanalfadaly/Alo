@@ -462,12 +462,23 @@ private fun UsageGroup() {
     val limits by usage.groqLimits.collectAsStateWithLifecycle()
     val periods = remember(version) { listOf("Today" to usage.today(), "This month" to usage.month(), "All time" to usage.allTime()) }
     var open by remember { mutableStateOf<String?>(null) }
-    val rows = listOf("Session" to session) + periods
-    Group("Usage") {
+    val uriHandler = LocalUriHandler.current
+    val rows = listOf("This session" to session) + periods
+    Group("Usage on this phone") {
         rows.forEachIndexed { i, (label, t) ->
             if (i > 0) RowDivider()
             NavRow(label, if (t.isEmpty) "None" else "${UsageMeter.money(t.cost)} · ${UsageMeter.minutes(t.audioMs)}") { open = label }
         }
+        RowDivider()
+        ActionRow("Claude balance", "Open") { runCatching { uriHandler.openUri(UsageMeter.BILLING_URL) } }
+        Text(
+            "An estimate from what Claude reports for each request, counted on this phone since Version 3.3 " +
+                "(18 Dec). It leaves out Claude use before that, on other phones, and in other apps with the same key. " +
+                "Your real balance and spending are on the Claude Console.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+        )
     }
     rows.firstOrNull { it.first == open }?.let { (label, t) -> UsageDialog(label, t, limits) { open = null } }
 }
@@ -482,6 +493,14 @@ private fun UsageDialog(title: String, totals: UsageTotals, limits: Map<String, 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (totals.isEmpty) Text("None", color = colors.onSurfaceVariant)
+                if (totals.cutOff > 0) {
+                    Text(
+                        "${totals.cutOff} Claude requests were cut off (too slow or the connection dropped). " +
+                            "Claude may still charge for them, so the real cost can be a little higher.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
                 totals.models.entries.sortedByDescending { it.value.cost + it.value.audioMs / 1e9 }.forEach { (model, u) ->
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -491,6 +510,7 @@ private fun UsageDialog(title: String, totals: UsageTotals, limits: Map<String, 
                         Text(
                             buildList {
                                 add("${u.calls} calls")
+                                if (u.cutOff > 0) add("${u.cutOff} cut off")
                                 if (u.audioMs > 0) add(UsageMeter.minutes(u.audioMs))
                                 if (u.input + u.cacheRead + u.cacheWrite > 0) add("in ${UsageMeter.tokens(u.input + u.cacheRead + u.cacheWrite)}")
                                 if (u.cacheRead > 0) add("${u.cacheRead * 100 / (u.input + u.cacheRead + u.cacheWrite)}% cached")
