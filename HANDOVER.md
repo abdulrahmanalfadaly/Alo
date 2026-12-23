@@ -38,8 +38,9 @@ sentence). `App.kt` has `Graph`, the simple dependency holder (`http`, `settings
 
 ## 2. Where things stand
 
-- **Latest release: Version 3.6** (tag `v3.6-build23`, asset `Alo-3.6.apk`, 2026-12-18).
-  `appVersion=3.6` in `gradle.properties`.
+- **Latest release: Version 3.6.1** (tag `v3.6.1-build24`, asset `Alo-3.6.1.apk`, 2026-12-23): the
+  same app as 3.6, except that it checks for updates under the new repo name. `appVersion` in
+  `gradle.properties` is still 3.6; the release workflow added the `.1`.
 - What changed since 3.1 (the release notes have the detail):
   - **3.1.1, 3.2** (2026-12-16): dark icon background, then the new logo.
   - **3.3**: timing and cost on every line, Usage, History, session and crash reports, Claude model
@@ -48,13 +49,14 @@ sentence). `App.kt` has `Graph`, the simple dependency holder (`http`, `settings
   - **3.5**: Claude's translation appears word by word.
   - **3.6**: faster recognition, less Claude cache waste and better language detection, all from the
     first reports sent by the phone.
-- **Phone checks:** the user tests on their phone, and 3.6 came from those reports. No result for 3.6
-  itself is recorded here. Claude has only seen the screens through the screenshot test (§5).
+- **Phone checks:** the user tests on their phone. Its reports show that 3.6 fixed the recognition
+  delay (median 3.9 s to 1.75 s, from only 11 pieces on 3.6); the Claude cache change hasn't been
+  seen working yet. Claude has only seen the screens through the screenshot test (§5).
 - Unit tests: 84 (`AsrFilter 8, ClaudeClient 9, Translator 29, Resampler 4, Segmenter 10, Engine 2,
   TranscriptStore 4, ClaudeModel 1, SettingsStore 3, TextChange 4, Usage 4, Screens 6`). The Screens
   suite is skipped unless `SCREENSHOTS` is set.
-- Two Dependabot pull requests were open on 2026-12-23: #1 (`upload-artifact` 7, tests pass) and
-  #2 (Gradle libraries, fails because the new versions need a higher `compileSdk` than 36).
+- Open on 2026-12-23: pull request #3 updates Gradle, Kotlin, Compose and OkHttp and replaces
+  Dependabot's #2. The library versions in §7 are the ones before it.
 
 ### Current design (Version 3)
 
@@ -85,7 +87,7 @@ sentence). `App.kt` has `Graph`, the simple dependency holder (`http`, `settings
 |---|---|
 | App name **Alo**, no religious content or Jum'ah wording anywhere | user rebranded; "it's not about الجمعة anymore" |
 | `applicationId` stays `com.jum3a.livetranslate`; `rootProject.name` stays `Jum3aTranslate` | a different `applicationId` could not update the installed app; `rootProject.name` only names the build output folder |
-| The old repo name `jum3a-translator` must **never be used for a new repo** | every app up to 3.6 checks for updates at the old name and gets here only through GitHub's rename redirect; a new repo with that name would cut them off. GitHub builds use the repo's current name, so later releases check `Alo` directly; `updateRepo` in `gradle.properties` only matters for PC builds |
+| The old repo name `jum3a-translator` must **never be used for a new repo** | every app up to 3.6 (not 3.6.1) checks for updates at the old name and gets here only through GitHub's rename redirect; a new repo with that name would cut them off. GitHub builds use the repo's current name, so later releases check `Alo` directly; `updateRepo` in `gradle.properties` only matters for PC builds |
 | Releases are built by **GitHub Actions**, not the PC | PC build took ~6 min and made the laptop scream; `scripts/release.ps1` exists but run it only if asked |
 | GitHub runs the unit tests and renders the screens on every push to `main` and every pull request (`tests.yml`, since 3.3), **separately from the release** | user chose fast builds: `release.yml` doesn't wait for the tests, so a failing test does **not** stop a release. Still run them on the PC before pushing to `main` |
 | Human version numbers ("Version 3.1"), hidden build number only at the end of the tag (`v3.1-build17`) | user hated "Build 9, Build 10…"; the app parses the build number to order releases |
@@ -109,6 +111,9 @@ sentence). `App.kt` has `Graph`, the simple dependency holder (`http`, `settings
   add the shortest sentence that makes it possible and nothing more. Re-read and cut before pushing.
 - **UI: controls and 1–3-word labels. No sentences.** No hints, no "first time only…", no
   descriptions under settings. Native-app feel, simple and classy.
+- **Nothing goes to `main` before the user says go** (their rule, 2026-12-23). Edit in the project
+  folder on their PC, let them test, then commit and push straight to `main`. If the PC is off, work
+  from the latest `main` on a side branch until they say go.
 - **Every push to `main` is a release** the phone will offer, and so is merging a pull request. Only
   changes limited to `.md` files or `scripts/` don't release. Bump `appVersion` first (minor for
   features, patch for fixes). Commits that must not release: add `[skip ci]` to the message (for a
@@ -222,8 +227,8 @@ Release tag format: `v{appVersion}-build{N}`, N = highest released build + 1 (CI
 
 Nothing is blocked. Likely next requests, in rough order of what the user cares about:
 
-1. **Phone feedback on Version 3.6**: check in the next reports that recognition is faster and that
-   Claude's cache is read more than it is written.
+1. **Claude cache on the phone**: check in the next report made with a Claude key that the cache is
+   read more than it is written.
 2. Launcher may cache the old icon; a reboot fixes it. Not a code issue.
 3. Translation quality / prompt tweaks: keep them minimal (see §4).
 4. Possible user asks seen before: more languages, better Malay recognition, Groq free-quota
