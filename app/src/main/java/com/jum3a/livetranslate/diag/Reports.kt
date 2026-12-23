@@ -131,7 +131,7 @@ class Reports(
         if (checkedToken == token) return
         val json = call(Request.Builder().url("$API/repos/$repo").github(token).get().build())
         val push = json.optJSONObject("permissions")?.optBoolean("push", false) ?: false
-        if (!push) throw IOException("Token can't write to $repo")
+        if (!push) throw IOException(noWrite)
         // A public repository answers the read above even for a token without access to it, and
         // "push" shows the owner's rights, not the token's. Writing a tiny blob proves the token can
         // write; it adds no commit, starts nothing, and the same text is stored only once.
@@ -139,6 +139,7 @@ class Reports(
         call(
             Request.Builder().url("$API/repos/$repo/git/blobs").github(token)
                 .post(blob.toString().toRequestBody("application/json".toMediaType())).build(),
+            denied = noWrite,
         )
         checkedToken = token
     }
@@ -150,10 +151,16 @@ class Reports(
         call(
             Request.Builder().url("$API/repos/$repo/contents/$path").github(token)
                 .put(body.toString().toRequestBody("application/json".toMediaType())).build(),
+            denied = noWrite,
         )
     }
 
-    private fun call(request: Request): JSONObject {
+    /** GitHub answers 403 or 404 to a write the token isn't allowed; say what to change on the token. */
+    private val noWrite get() =
+        "Token can't write to $repo. On GitHub, give it Only select repositories: ${repo.substringAfter('/')}, " +
+            "and Contents: Read and write."
+
+    private fun call(request: Request, denied: String? = null): JSONObject {
         http.newCall(request).execute().use { resp ->
             val text = resp.body.string()
             if (!resp.isSuccessful) {
@@ -161,8 +168,8 @@ class Reports(
                 throw IOException(
                     when (resp.code) {
                         401 -> "Token rejected"
-                        403 -> "Token can't write to $repo"
-                        404 -> "No access to $repo"
+                        403 -> denied ?: "Token can't write to $repo"
+                        404 -> denied ?: "No access to $repo"
                         422 -> "GitHub refused the file${msg?.let { ": $it" } ?: ""}"
                         else -> "GitHub: ${msg ?: "HTTP ${resp.code}"}"
                     },
