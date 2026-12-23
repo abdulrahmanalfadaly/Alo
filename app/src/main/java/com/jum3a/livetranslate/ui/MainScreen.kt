@@ -113,7 +113,9 @@ import com.jum3a.livetranslate.session.Meter
 import com.jum3a.livetranslate.session.TranslateService
 import com.jum3a.livetranslate.usage.UsageMeter
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.jum3a.livetranslate.settings.AppMode
 import com.jum3a.livetranslate.settings.AppSettings
+import com.jum3a.livetranslate.session.SIDE_MINE
 import com.jum3a.livetranslate.update.Release
 import com.jum3a.livetranslate.update.UpdateState
 import kotlinx.coroutines.launch
@@ -137,6 +139,18 @@ class HomeActions(
     val onSendReport: () -> Unit = {},
     val onShareCrash: () -> Unit = {},
     val onDismissCrash: () -> Unit = {},
+    /** Listen or Conversation. */
+    val onMode: (AppMode) -> Unit = {},
+    // Conversation
+    val onMyTurn: (Int) -> Unit = {},
+    val onInterrupt: () -> Unit = {},
+    val onReplay: (Long) -> Unit = {},
+    val onSaveConversation: () -> Unit = {},
+    val onDiscardConversation: () -> Unit = {},
+    val onKeepConversation: () -> Unit = {},
+    val onSwapHalves: () -> Unit = {},
+    val onToggleVoice: () -> Unit = {},
+    val onConversationLanguage: (Int, String) -> Unit = { _, _ -> },
 )
 
 @Composable
@@ -149,6 +163,7 @@ fun MainScreen(onOpenSettings: () -> Unit, onOpenHistory: () -> Unit = {}) {
     val settings by Graph.settings.state.collectAsStateWithLifecycle()
     val update by Graph.updates.state.collectAsStateWithLifecycle()
     val session by Graph.usage.session.collectAsStateWithLifecycle()
+    val missingVoice by engine.missingVoice.collectAsStateWithLifecycle()
 
     // The microphone was refused: a banner offers to ask again (or open the app's settings),
     // and it goes away by itself once the permission is given.
@@ -241,10 +256,26 @@ fun MainScreen(onOpenSettings: () -> Unit, onOpenHistory: () -> Unit = {}) {
                 crash?.let { Graph.reports.archive(it) }
                 crash = null
             },
+            onMode = engine::setMode,
+            onMyTurn = engine::myTurn,
+            onInterrupt = engine::interrupt,
+            onReplay = engine::replay,
+            onSaveConversation = engine::saveConversation,
+            onDiscardConversation = engine::discardConversation,
+            onKeepConversation = engine::keepConversationOpen,
+            onSwapHalves = { Graph.settings.update { it.copy(swapHalves = !it.swapHalves) } },
+            onToggleVoice = {
+                Graph.settings.update { it.copy(speakAloud = !it.speakAloud) }
+                if (!Graph.settings.value.speakAloud) engine.interrupt()
+            },
+            onConversationLanguage = { side, code ->
+                Graph.settings.update { if (side == SIDE_MINE) it.copy(convMine = code) else it.copy(convTheirs = code) }
+            },
         ),
         micDenied = micDenied,
         crashReport = crash != null,
         sessionCost = session.cost,
+        missingVoice = missingVoice,
     )
 }
 
@@ -259,16 +290,20 @@ fun HomeContent(
     micDenied: Boolean = false,
     crashReport: Boolean = false,
     sessionCost: Double = 0.0,
+    missingVoice: String? = null,
 ) {
     var confirmClear by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    val conversation = settings.conversation
+    // While two people talk, the whole screen is theirs: no app bar, no tabs.
+    val fullScreen = conversation && state.running
 
     Box(Modifier.fillMaxSize().appBackground()) {
         Scaffold(
             containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onBackground,
             topBar = {
-                TopAppBar(
+                if (!fullScreen) TopAppBar(
                     title = { Wordmark() },
                     actions = {
                         IconButton(onClick = actions.onOpenSettings) {
@@ -289,6 +324,13 @@ fun HomeContent(
                                     leadingIcon = { Icon(painterResource(R.drawable.ic_history), contentDescription = null) },
                                     onClick = { menu = false; actions.onOpenHistory() },
                                 )
+                                if (conversation && !state.running && state.entries.any { it.asr != null }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Save conversation") },
+                                        leadingIcon = { Icon(painterResource(R.drawable.ic_history), contentDescription = null) },
+                                        onClick = { menu = false; actions.onSaveConversation() },
+                                    )
+                                }
                                 if (state.entries.isNotEmpty()) {
                                     DropdownMenuItem(
                                         text = { Text("Share") },
@@ -315,13 +357,40 @@ fun HomeContent(
                     ),
                 )
             },
-            bottomBar = { Dock(state, meter, actions, sessionCost.takeIf { settings.showTiming && it > 0 }) },
+            bottomBar = { if (!conversation) Dock(state, meter, actions, sessionCost.takeIf { settings.showTiming && it > 0 }) },
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
-                Banners(state, settings, update, actions, micDenied, crashReport)
-                Transcript(state, settings, actions.onRetry, Modifier.weight(1f))
+                if (!fullScreen) ModeTabs(settings.mode, enabled = !state.running, onPick = actions.onMode)
+                if (!fullScreen) Banners(state, settings, update, actions, micDenied, crashReport)
+                if (conversation) {
+                    val notice = listOfNotNull(
+                        missingVoice?.let { "No $it voice on this phone · add one in Android's text-to-speech settings" },
+                        state.error.takeIf { fullScreen },
+                        state.micHint, state.aiNotice, state.notice,
+                        "Saving with a summary…".takeIf { state.saving },
+                    ).firstOrNull()
+                    ConversationContent(state, meter, settings, actions, notice, Modifier.weight(1f))
+                } else {
+                    Transcript(state, settings, actions.onRetry, Modifier.weight(1f))
+                }
             }
         }
+    }
+
+    if (state.askSave && !state.running) {
+        AlertDialog(
+            onDismissRequest = actions.onKeepConversation,
+            containerColor = SheetColor,
+            title = { Text("Save this conversation?") },
+            text = { Text("It goes to History with a short summary in both languages.") },
+            confirmButton = { TextButton(onClick = actions.onSaveConversation) { Text("Save", fontWeight = FontWeight.SemiBold) } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = actions.onKeepConversation) { Text("Not now", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    TextButton(onClick = actions.onDiscardConversation) { Text("Discard") }
+                }
+            },
+        )
     }
 
     if (confirmClear) {
@@ -676,9 +745,45 @@ private fun LiveDot(active: Boolean) {
     )
 }
 
+/** Listen (one speaker, you follow along) or Conversation (two people, the phone between them). */
+@Composable
+private fun ModeTabs(mode: AppMode, enabled: Boolean, onPick: (AppMode) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(CircleShape)
+            .background(colors.surfaceContainerHigh)
+            .padding(4.dp),
+    ) {
+        AppMode.entries.forEach { m ->
+            val selected = m == mode
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(if (selected) colors.surfaceContainerHighest else Color.Transparent)
+                    .clickable(enabled = enabled && !selected) { onPick(m) }
+                    .semantics { role = Role.Tab },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    m.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) Gold else colors.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.5f),
+                )
+            }
+        }
+    }
+}
+
 /** The one big control: gold to start; while live, a dark disc with a gold halo that follows the voice. */
 @Composable
-private fun MicButton(running: Boolean, meter: Meter, onClick: () -> Unit) {
+internal fun MicButton(running: Boolean, meter: Meter, onClick: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     val level = if (running) ((meter.db + 62f) / 50f).coerceIn(0f, 1f) else 0f
     val halo by animateFloatAsState(level, animationSpec = tween(90), label = "halo")

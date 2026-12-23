@@ -7,6 +7,7 @@ import com.jum3a.livetranslate.ai.SonioxToken
 import com.jum3a.livetranslate.audio.AudioCapture
 import com.jum3a.livetranslate.diag.Diagnostics
 import com.jum3a.livetranslate.settings.Languages
+import com.jum3a.livetranslate.settings.AppSettings
 import com.jum3a.livetranslate.settings.Pace
 import com.jum3a.livetranslate.settings.SettingsStore
 import com.jum3a.livetranslate.usage.CallUsage
@@ -32,6 +33,9 @@ internal data class Cut(val breaks: String, val softMs: Long, val hardMs: Long, 
          * - Balanced: each full sentence.
          * - Accurate: a complete thought, when the speaker pauses (a very long one at a full stop).
          */
+        /** Conversation: a turn ends when the person pauses 0.8 s; a very long one is cut at 25 s. */
+        val CONVERSATION = Cut("", softMs = Long.MAX_VALUE, hardMs = 25_000, endpointMs = 800)
+
         fun of(pace: Pace): Cut = when (pace) {
             Pace.FAST -> Cut(SENTENCE_ENDS + PHRASE_ENDS, softMs = 1_200, hardMs = 6_000, endpointMs = 500)
             Pace.BALANCED -> Cut(SENTENCE_ENDS, softMs = 0, hardMs = 16_000, endpointMs = 1_000)
@@ -45,8 +49,8 @@ internal data class Cut(val breaks: String, val softMs: Long, val hardMs: Long, 
  * [cut] says; at its longest it is cut before the last word, which may still be growing.
  * Times are milliseconds from the start of the stream. Not thread-safe: [LiveListening] locks it.
  */
-internal class LiveTranscript(var cut: Cut) {
-    data class Line(val text: String, val startMs: Long, val endMs: Long, val language: String?)
+internal class LiveTranscript(var cut: Cut, var splitOnSpeaker: Boolean = false) {
+    data class Line(val text: String, val startMs: Long, val endMs: Long, val language: String?, val speaker: String? = null)
 
     private val finals = mutableListOf<SonioxToken>()
     private var guesses: List<SonioxToken> = emptyList()
@@ -55,6 +59,12 @@ internal class LiveTranscript(var cut: Cut) {
     val text: String get() = (finals + guesses).joinToString("") { it.text }.trim()
 
     val startMs: Long? get() = (finals.firstOrNull() ?: guesses.firstOrNull())?.startMs
+
+    /** The language and the voice of the words being heard (the most common so far). */
+    val language: String? get() = majority((finals + guesses).mapNotNull { it.language })
+    val speaker: String? get() = majority((finals + guesses).mapNotNull { it.speaker })
+
+    private fun majority(xs: List<String>): String? = xs.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
 
     /** Takes one answer from Soniox; returns the lines it completed, oldest first. */
     fun add(newFinals: List<SonioxToken>, newGuesses: List<SonioxToken>): List<Line> {
@@ -65,6 +75,11 @@ internal class LiveTranscript(var cut: Cut) {
                 continue
             }
             if (t.text.isEmpty()) continue
+            // Conversation: another voice took over, so the line so far was the other person's.
+            if (splitOnSpeaker && t.speaker != null && finals.isNotEmpty()) {
+                val current = finals.lastOrNull { it.speaker != null }?.speaker
+                if (current != null && current != t.speaker) take(finals.size)?.let(out::add)
+            }
             finals += t
             val length = t.endMs - finals.first().startMs
             if (length >= cut.softMs && endsWith(t.text, cut.breaks)) {
@@ -97,8 +112,10 @@ internal class LiveTranscript(var cut: Cut) {
         repeat(count) { finals.removeAt(0) }
         val text = words.joinToString("") { it.text }.trim()
         if (text.isBlank()) return null
-        val language = words.mapNotNull { it.language }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
-        return Line(text, words.first().startMs, words.last().endMs, language)
+        return Line(
+            text, words.first().startMs, words.last().endMs,
+            majority(words.mapNotNull { it.language }), majority(words.mapNotNull { it.speaker }),
+        )
     }
 
     private companion object {
@@ -122,6 +139,8 @@ internal class LiveListening(
     private val onUsage: (CallUsage) -> Unit,
     private val onHeard: (Long) -> Unit,
 ) {
+    /** Conversation: who the app thinks is speaking, from the language and the voice heard so far. */
+    var sideOf: ((language: String?, voiceTag: String?) -> Int?)? = null
     private val lock = Any()
     private val transcript = LiveTranscript(Cut.of(Pace.BALANCED))
 
@@ -188,13 +207,23 @@ internal class LiveListening(
 
     private fun connect() {
         val s = settings.value
-        val cut = Cut.of(s.pace)
+        val conversation = s.conversation
+        val cut = cutFor(s)
         transcript.cut = cut
+        transcript.splitOnSpeaker = conversation
         val gen = ++generation
         samplesSent = 0
         samplesBilled = 0
-        val config = SonioxClient.config(s.fromLanguage?.code, s.notes, cut.endpointMs)
-        diag.log("live", "connecting · ${SonioxClient.MODEL} · ${s.fromLanguage?.code ?: "any language"}")
+        val config = if (conversation) {
+            SonioxClient.config(listOfNotNull(s.mine.code, s.theirs?.code), s.notes, cut.endpointMs, speakers = true)
+        } else {
+            SonioxClient.config(s.fromLanguage?.code, s.notes, cut.endpointMs)
+        }
+        diag.log(
+            "live",
+            "connecting · ${SonioxClient.MODEL} · " +
+                if (conversation) "conversation ${s.mine.code}+${s.theirs?.code}" else s.fromLanguage?.code ?: "any language",
+        )
         stream = client.open(
             s.sonioxKey, config,
             object : LiveSpeech.Listener {
@@ -222,7 +251,7 @@ internal class LiveListening(
             diag.log("live", "hearing again")
         }
         // Speed can change while listening: it applies from the next line.
-        transcript.cut = Cut.of(settings.value.pace)
+        transcript.cut = cutFor(settings.value)
         for (line in transcript.add(finals, guesses)) commit(line)
         showLive()
     }
@@ -238,12 +267,13 @@ internal class LiveListening(
             return
         }
         val start = streamWall + (transcript.startMs ?: 0)
+        val side = sideOf?.invoke(transcript.language, transcript.speaker)
         if (liveId == 0L || board.find(liveId) == null) {
             liveId = board.ids.incrementAndGet()
-            val e = Entry(liveId, start, 0, source = text, status = EntryStatus.TRANSCRIBING, timing = LineTiming(spokenEnd = 0))
+            val e = Entry(liveId, start, 0, source = text, status = EntryStatus.TRANSCRIBING, timing = LineTiming(spokenEnd = 0), speaker = side)
             board.set { it.copy(entries = it.entries + e) }
         } else {
-            board.update(liveId) { it.copy(source = text, time = start) }
+            board.update(liveId) { it.copy(source = text, time = start, speaker = side ?: it.speaker) }
         }
     }
 
@@ -251,7 +281,12 @@ internal class LiveListening(
         val now = System.currentTimeMillis()
         val spokenEnd = (streamWall + line.endMs).coerceAtMost(now)
         val audioMs = line.endMs - line.startMs
-        val lang = if (settings.value.fromLanguage == null) Languages.find(line.language)?.name else null
+        val conversation = settings.value.conversation
+        val lang = when {
+            conversation -> Languages.find(line.language)?.name ?: line.language
+            settings.value.fromLanguage == null -> Languages.find(line.language)?.name
+            else -> null
+        }
         val timing = LineTiming(
             spokenEnd = spokenEnd, audioMs = audioMs, asrStart = spokenEnd, asrEnd = now,
             asrModel = SonioxClient.MODEL_NAME, uploadFormat = "stream",
@@ -264,6 +299,7 @@ internal class LiveListening(
             it.copy(
                 time = streamWall + line.startMs, durationMs = audioMs, asr = line.text, source = line.text,
                 lang = lang, status = EntryStatus.TRANSLATING, error = null, timing = timing,
+                voiceTag = line.speaker,
             )
         }
         diag.log("live", "#$id ${audioMs} ms · ${line.language ?: "?"} · ${now - spokenEnd} ms after the words · \"${line.text.take(100)}\"")
@@ -311,6 +347,9 @@ internal class LiveListening(
         samplesBilled = samplesSent
         onUsage(CallUsage(SonioxClient.MODEL_NAME, audioMs = ms, costUsd = Prices.sonioxCost(ms)))
     }
+
+    /** Conversation: a line is a turn, so it ends when the person stops (or another voice starts). */
+    private fun cutFor(s: AppSettings): Cut = if (s.conversation) Cut.CONVERSATION else Cut.of(s.pace)
 
     private companion object {
         const val NOTICE_PREFIX = "Live listening"

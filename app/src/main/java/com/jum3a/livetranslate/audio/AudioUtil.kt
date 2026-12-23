@@ -37,6 +37,18 @@ object AudioUtil {
     }
 
     /** 16-bit mono PCM WAV file in memory. */
+    /** Loudness of [count] samples in dB (full scale = 0 dB; silence = -90). */
+    fun rmsDb(pcm: ShortArray, count: Int): Float {
+        if (count <= 0) return -90f
+        var sum = 0.0
+        for (i in 0 until count) {
+            val v = pcm[i] / 32768.0
+            sum += v * v
+        }
+        val rms = kotlin.math.sqrt(sum / count)
+        return if (rms <= 0.0) -90f else (20 * kotlin.math.log10(rms)).toFloat().coerceAtLeast(-90f)
+    }
+
     fun wav(pcm: ShortArray, sampleRate: Int): ByteArray {
         val dataLen = pcm.size * 2
         val buf = ByteBuffer.allocate(44 + dataLen).order(ByteOrder.LITTLE_ENDIAN)

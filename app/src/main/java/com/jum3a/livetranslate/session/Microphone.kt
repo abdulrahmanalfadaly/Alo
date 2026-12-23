@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.jum3a.livetranslate.audio.AudioCapture
+import com.jum3a.livetranslate.audio.AudioUtil
 import com.jum3a.livetranslate.audio.MicConfig
 import com.jum3a.livetranslate.audio.OpenedMic
 import com.jum3a.livetranslate.audio.Resampler
@@ -41,14 +42,32 @@ internal class Microphone(
     private val onPiece: (Segment, Long) -> Unit,
     /** Every 30 ms of 16 kHz sound as it is recorded (for live listening). */
     private val onFrame: (ShortArray, Int) -> Unit = { _, _ -> },
+    /**
+     * Conversation: the phone is speaking and can't tell its own voice from a person's, so what the
+     * mic hears now is not passed on (live listening gets silence, no piece is cut).
+     */
+    private val muted: () -> Boolean = { false },
 ) {
+    /** The level of the last 30 ms the mic heard, in dB, even while [muted] (for the echo check). */
+    @Volatile var levelDb: Float = -90f
+        private set
+
     private val _meter = MutableStateFlow(Meter())
     val meter: StateFlow<Meter> = _meter.asStateFlow()
 
     /** The speaker is in the middle of saying something. */
     val hearing: Boolean get() = _meter.value.capturingMs > 0
 
-    private fun segmenterParams(s: AppSettings) = SegmenterParams(
+    private fun segmenterParams(s: AppSettings) = if (s.conversation) {
+        // Conversation: a turn can be one word ("ok"), and it ends when the person stops for a moment.
+        SegmenterParams(
+            sensitivity = if (s.autoSensitivity) null else s.sensitivity,
+            minSegMs = 400,
+            maxSegMs = 20_000,
+            pauseStartMs = 750,
+            pauseEndMs = 450,
+        )
+    } else SegmenterParams(
         sensitivity = if (s.autoSensitivity) null else s.sensitivity,
         minSegMs = s.pace.minSegMs,
         maxSegMs = s.pace.maxSegMs,
@@ -56,7 +75,12 @@ internal class Microphone(
         pauseEndMs = s.pace.pauseEndMs,
     )
 
-    private fun micConfig(s: AppSettings) = MicConfig(s.micSource, s.testedSource, s.inputDeviceId, s.phoneProcessing)
+    /** Conversation uses call mode: close voices, the phone's own clean-up, and its echo canceller. */
+    private fun micConfig(s: AppSettings) = if (s.conversation) {
+        MicConfig(MicSource.CALL, null, s.inputDeviceId, phoneProcessing = true)
+    } else {
+        MicConfig(s.micSource, s.testedSource, s.inputDeviceId, s.phoneProcessing)
+    }
 
     suspend fun run(startWall: Long) {
         val segmenter = Segmenter(AudioCapture.SAMPLE_RATE, segmenterParams(settings.value)) { seg -> onPiece(seg, startWall) }
@@ -73,6 +97,7 @@ internal class Microphone(
 
         try {
             val frame = ShortArray(segmenter.frameSize)
+            val silence = ShortArray(segmenter.frameSize)
             var frameFill = 0
             var meterTick = 0
             var chunks = 0L
@@ -177,6 +202,12 @@ internal class Microphone(
                         frame[frameFill++] = v
                         if (frameFill == frame.size) {
                             frameFill = 0
+                            levelDb = AudioUtil.rmsDb(frame, frame.size)
+                            if (muted()) {
+                                silence.fill(0)
+                                onFrame(silence, silence.size)
+                                continue
+                            }
                             onFrame(frame, frame.size)
                             val st = segmenter.process(frame, frame.size)
                             if (++meterTick % 2 == 0) {

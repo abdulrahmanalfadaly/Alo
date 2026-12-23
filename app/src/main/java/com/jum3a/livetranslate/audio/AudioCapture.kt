@@ -63,6 +63,8 @@ object AudioCapture {
             add(MicSource.MIC)
             add(MicSource.CAMCORDER)
         }
+        // Call mode (Conversation): the echo canceller needs it; the speech modes are the fallback.
+        if (config.source == MicSource.CALL) return listOf(MicSource.CALL, MicSource.VOICE_RECOGNITION, MicSource.MIC).filterNot { it in skip }
         val ordered = if (config.source == MicSource.AUTO) auto else listOf(config.source) + auto
         return ordered.distinct().filterNot { it in skip }
     }
@@ -78,6 +80,9 @@ object AudioCapture {
         }
         throw IllegalStateException("Couldn't open the microphone. Another app may be using it.")
     }
+
+    /** The phone has an echo canceller the app can turn on. */
+    fun echoCancellerAvailable(): Boolean = AcousticEchoCanceler.isAvailable()
 
     /** Opens exactly [src] (any sample rate), or returns null if this phone can't. Used by the mic test. */
     fun openExact(context: Context, src: MicSource, deviceId: Int, phoneProcessing: Boolean): OpenedMic? =
@@ -106,7 +111,7 @@ object AudioCapture {
                 deviceName = describe(device)
                 deviceId = device.id
             }
-            val effects = configureEffects(rec.audioSessionId, phoneProcessing)
+            val effects = configureEffects(rec.audioSessionId, phoneProcessing, echoCancel = src == MicSource.CALL)
             val rateNote = if (rate != SAMPLE_RATE) " · ${rate / 1000} kHz" else ""
             return OpenedMic(rec, rate, src, deviceId, "${src.short} · $deviceName$rateNote", effects)
         }
@@ -118,6 +123,7 @@ object AudioCapture {
         MicSource.VOICE_RECOGNITION, MicSource.AUTO -> MediaRecorder.AudioSource.VOICE_RECOGNITION
         MicSource.CAMCORDER -> MediaRecorder.AudioSource.CAMCORDER
         MicSource.MIC -> MediaRecorder.AudioSource.MIC
+        MicSource.CALL -> MediaRecorder.AudioSource.VOICE_COMMUNICATION
     }
 
     /**
@@ -137,7 +143,7 @@ object AudioCapture {
      * Phone-side effects are OFF by default: we do our own gain, and Android's noise suppressor
      * tends to eat distant, reverberant loudspeaker speech.
      */
-    private fun configureEffects(session: Int, phoneProcessing: Boolean): List<AudioEffect> {
+    private fun configureEffects(session: Int, phoneProcessing: Boolean, echoCancel: Boolean = false): List<AudioEffect> {
         val list = mutableListOf<AudioEffect>()
         if (AutomaticGainControl.isAvailable()) {
             runCatching { AutomaticGainControl.create(session) }.getOrNull()?.let {
@@ -153,7 +159,8 @@ object AudioCapture {
         }
         if (AcousticEchoCanceler.isAvailable()) {
             runCatching { AcousticEchoCanceler.create(session) }.getOrNull()?.let {
-                runCatching { it.enabled = false }
+                // On only in call mode (Conversation): it removes the phone's own voice from the mic.
+                runCatching { it.enabled = echoCancel }
                 list += it
             }
         }

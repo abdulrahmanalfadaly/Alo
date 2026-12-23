@@ -14,6 +14,14 @@ enum class MicSource(val title: String, val short: String) {
     VOICE_RECOGNITION("Speech mode", "Speech mic"),
     CAMCORDER("Far-field mode", "Far-field mic"),
     MIC("Standard mode", "Standard mic"),
+    /** Phone-call mode, with the phone's echo canceller: used by Conversation so the app can listen while it speaks. Not offered in Settings. */
+    CALL("Call mode", "Call mic"),
+}
+
+/** What the app is for right now: following one speaker, or interpreting between two people. */
+enum class AppMode(val title: String) {
+    LISTEN("Listen"),
+    CONVERSATION("Conversation"),
 }
 
 /**
@@ -26,6 +34,13 @@ enum class TalkType(val title: String, val topic: String, val hint: String) {
         "Lecture",
         "It is a university lecture. Technical and academic terms may be said in English.",
         "Kuliah universiti. Baiklah pelajar sekalian, hari ini kita akan belajar tentang",
+    ),
+    JUMAH(
+        "Jum'ah",
+        "It is the Friday khutbah at a mosque; Quran verses and du'a are recited in Arabic.",
+        "Khutbah Jumaat. Sidang Jumaat yang dirahmati Allah sekalian, marilah kita meningkatkan ketakwaan kepada " +
+            "Allah SWT. Firman Allah SWT dalam surah, ayat, yang bermaksud. Sabda Rasulullah SAW. Kaum muslimin, " +
+            "muslimat, ummah, akidah, syariah, akhlak, ibadah, solat, zakat, insya-Allah.",
     ),
 }
 
@@ -123,6 +138,22 @@ data class AppSettings(
     val githubToken: String = "",
     /** Upload reports by themselves (after each session, and crash reports). */
     val autoSendReports: Boolean = true,
+    /** Listen (one speaker) or Conversation (two people, the phone between them). */
+    val mode: AppMode = AppMode.LISTEN,
+    /** Conversation: the phone owner's language (code), or [Languages.AUTO] for the phone's language. */
+    val convMine: String = Languages.AUTO,
+    /** Conversation: the other person's language (code); "" until it is chosen. */
+    val convTheirs: String = "",
+    /** Conversation: translations are spoken aloud. */
+    val speakAloud: Boolean = true,
+    /** Conversation: someone who starts talking while the phone speaks pauses the voice. */
+    val autoCutIn: Boolean = true,
+    /** Conversation: the other person's half is at the bottom (the phone was put down the other way round). */
+    val swapHalves: Boolean = false,
+    /** The one-time echo check has run (at the first Conversation). */
+    val echoChecked: Boolean = false,
+    /** The echo check found that the phone cancels its own voice, so the mic can stay on while it speaks. */
+    val echoCancels: Boolean = false,
 ) {
     fun modelList(): List<String> =
         translationModels.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
@@ -138,6 +169,14 @@ data class AppSettings(
     /** The translation language(s): one, or two when a second one is set. */
     val targets: List<Language>
         get() = listOfNotNull(toLanguage, Languages.find(to2)?.takeIf { it != toLanguage })
+
+    /** Conversation: the phone owner's language. */
+    val mine: Language get() = Languages.find(convMine) ?: Languages.phone()
+
+    /** Conversation: the other person's language, once chosen. */
+    val theirs: Language? get() = Languages.find(convTheirs)?.takeIf { it != mine }
+
+    val conversation: Boolean get() = mode == AppMode.CONVERSATION
 
     /** Context for the translator: the mode's line plus anything the listener noted. */
     val topic: String
@@ -169,6 +208,7 @@ class SettingsStore(context: Context, private val cipher: KeyCipher = KeystoreCi
         AppSettings(
             apiKey = it.apiKey, claudeKey = it.claudeKey, claudeModel = it.claudeModel, githubToken = it.githubToken,
             sonioxKey = it.sonioxKey, liveListening = it.liveListening,
+            echoChecked = it.echoChecked, echoCancels = it.echoCancels,
         )
     }
 
@@ -224,6 +264,14 @@ class SettingsStore(context: Context, private val cipher: KeyCipher = KeystoreCi
             showTiming = prefs.getBoolean("showTiming", d.showTiming),
             githubToken = secret("githubToken"),
             autoSendReports = prefs.getBoolean("autoSendReports", d.autoSendReports),
+            mode = enumPref("mode", d.mode),
+            convMine = prefs.getString("convMine", d.convMine) ?: d.convMine,
+            convTheirs = prefs.getString("convTheirs", d.convTheirs) ?: d.convTheirs,
+            speakAloud = prefs.getBoolean("speakAloud", d.speakAloud),
+            autoCutIn = prefs.getBoolean("autoCutIn", d.autoCutIn),
+            swapHalves = prefs.getBoolean("swapHalves", d.swapHalves),
+            echoChecked = prefs.getBoolean("echoChecked", d.echoChecked),
+            echoCancels = prefs.getBoolean("echoCancels", d.echoCancels),
         )
     }
 
@@ -260,5 +308,13 @@ class SettingsStore(context: Context, private val cipher: KeyCipher = KeystoreCi
         putBoolean("showTiming", s.showTiming)
         putSecret("githubToken", s.githubToken)
         putBoolean("autoSendReports", s.autoSendReports)
+        putString("mode", s.mode.name)
+        putString("convMine", s.convMine)
+        putString("convTheirs", s.convTheirs)
+        putBoolean("speakAloud", s.speakAloud)
+        putBoolean("autoCutIn", s.autoCutIn)
+        putBoolean("swapHalves", s.swapHalves)
+        putBoolean("echoChecked", s.echoChecked)
+        putBoolean("echoCancels", s.echoCancels)
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jum3a.livetranslate.Graph
 import com.jum3a.livetranslate.R
+import com.jum3a.livetranslate.session.SIDE_MINE
 import com.jum3a.livetranslate.session.SessionInfo
 import com.jum3a.livetranslate.session.SessionRecord
 import com.jum3a.livetranslate.session.TranscriptStore
@@ -196,7 +197,34 @@ private fun SessionView(store: TranscriptStore, info: SessionInfo, padding: Padd
         legacy?.let { text ->
             item { Text(text, style = MaterialTheme.typography.bodyLarge) }
         }
-        record?.let { r ->
+        record?.takeIf { it.conversation }?.let { r ->
+            r.summary?.let { summary ->
+                item {
+                    Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text("Summary", style = MaterialTheme.typography.labelMedium, color = Gold)
+                            Spacer(Modifier.height(6.dp))
+                            Text(summary, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+            items(r.entries.filter { it.hasTranslation || it.source != null }, key = { it.id }) { e ->
+                Column {
+                    val who = if (e.speaker == SIDE_MINE) r.mine else r.theirs
+                    Text(
+                        listOfNotNull(time.format(Date(e.time)), who).joinToString("  ·  "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    e.source?.let { Text(it, fontSize = (15 * settings.fontScale).sp, color = colors.onSurfaceVariant) }
+                    e.text?.let { Text(it, fontSize = (19 * settings.fontScale).sp, lineHeight = (28 * settings.fontScale).sp) }
+                    e.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
+                }
+            }
+        }
+        record?.takeIf { !it.conversation }?.let { r ->
             items(r.entries.filter { it.hasTranslation || it.source != null }, key = { it.id }) { e ->
                 Column {
                     Text(
@@ -232,7 +260,7 @@ private fun SessionView(store: TranscriptStore, info: SessionInfo, padding: Padd
 
 private fun shareable(store: TranscriptStore, info: SessionInfo): String =
     if (info.file.name.endsWith(".json")) {
-        store.load(info.file)?.let { TranscriptStore.text(it.entries, it.started) }.orEmpty()
+        store.load(info.file)?.let { TranscriptStore.text(it) }.orEmpty()
     } else {
         runCatching { info.file.readText() }.getOrDefault("")
     }

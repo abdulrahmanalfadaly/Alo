@@ -21,6 +21,8 @@ data class SonioxToken(
     val isFinal: Boolean,
     /** ISO 639-1 code, when language identification is on. */
     val language: String?,
+    /** Which voice said it ("1", "2"…), when speaker diarization is on. */
+    val speaker: String? = null,
 ) {
     /** Marks the end of an utterance (endpoint detection) or of a manual finalize. */
     val isMarker: Boolean get() = text == "<end>" || text == "<fin>"
@@ -175,12 +177,20 @@ class SonioxClient(private val http: OkHttpClient) : LiveSpeech {
          * [notes]: names and terms the listener expects. [endpointDelayMs]: how long Soniox may wait
          * after speech stops before it marks the end (500–3000).
          */
-        fun config(language: String?, notes: String, endpointDelayMs: Int): JSONObject = JSONObject().apply {
+        fun config(language: String?, notes: String, endpointDelayMs: Int): JSONObject =
+            config(listOfNotNull(language?.takeIf { it.isNotBlank() }), notes, endpointDelayMs, speakers = false)
+
+        /**
+         * [languages]: the languages to expect (hints, not a restriction: mixed-in words are still heard).
+         * [speakers]: tell the voices apart (Conversation), each word then says who said it.
+         */
+        fun config(languages: List<String>, notes: String, endpointDelayMs: Int, speakers: Boolean): JSONObject = JSONObject().apply {
             put("model", MODEL)
             put("audio_format", "pcm_s16le")
             put("sample_rate", 16_000)
             put("num_channels", 1)
-            if (!language.isNullOrBlank()) put("language_hints", JSONArray().put(language))
+            if (languages.isNotEmpty()) put("language_hints", JSONArray().apply { languages.distinct().forEach { put(it) } })
+            if (speakers) put("enable_speaker_diarization", true)
             put("enable_language_identification", true)
             put("enable_endpoint_detection", true)
             put("max_endpoint_delay_ms", endpointDelayMs.coerceIn(500, 3000))
@@ -197,6 +207,7 @@ class SonioxClient(private val http: OkHttpClient) : LiveSpeech {
                     endMs = t.optLong("end_ms"),
                     isFinal = t.optBoolean("is_final"),
                     language = t.optString("language").ifBlank { null },
+                    speaker = t.optString("speaker").takeIf { it.isNotBlank() && it != "null" },
                 )
             }
         }

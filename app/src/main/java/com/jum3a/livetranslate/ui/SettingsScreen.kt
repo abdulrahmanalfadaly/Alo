@@ -157,6 +157,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(28.dp),
             ) {
                 TranslationGroup(s, store)
+                ConversationGroup(s, store)
                 ServicesGroup(s, store)
                 UsageGroup()
                 MicrophoneGroup(s, store, engineState.running)
@@ -180,7 +181,7 @@ private fun TranslationGroup(s: AppSettings, store: SettingsStore) {
             Segmented(Pace.entries.map { it to it.title }, s.pace) { v -> store.update { it.copy(pace = v) } }
         }
         RowDivider()
-        ControlRow("Mode") {
+        ControlRow("Listening to") {
             Segmented(TalkType.entries.map { it to it.title }, s.talkType) { t -> store.update { it.copy(talkType = t) } }
         }
         RowDivider()
@@ -321,7 +322,7 @@ private fun MicrophoneGroup(s: AppSettings, store: SettingsStore, running: Boole
 
     val deviceOptions = listOf(0 to "Auto") + devices
     val selectedDevice = s.inputDeviceId.takeIf { id -> devices.any { it.first == id } } ?: 0
-    val modes = MicSource.entries.filter { it != MicSource.UNPROCESSED || rawSupported }
+    val modes = MicSource.entries.filter { it != MicSource.CALL && (it != MicSource.UNPROCESSED || rawSupported) }
 
     Group("Microphone") {
         val t = test
@@ -926,6 +927,20 @@ private fun <T> ChoiceDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
+}
+
+@Composable
+private fun ConversationGroup(s: AppSettings, store: SettingsStore) {
+    Group("Conversation") {
+        SwitchRow("Speak translations aloud", s.speakAloud) { v -> store.update { it.copy(speakAloud = v) } }
+        RowDivider()
+        SwitchRow("Pause when someone talks", s.autoCutIn) { v -> store.update { it.copy(autoCutIn = v) } }
+        RowDivider()
+        ActionRow(
+            if (!s.echoChecked) "Echo check: at the first conversation" else if (s.echoCancels) "Echo check: the mic stays on" else "Echo check: the mic pauses",
+            "Run again",
+        ) { store.update { it.copy(echoChecked = false, echoCancels = false) } }
+    }
 }
 
 // ---------------------------------------------------------------------------- building blocks

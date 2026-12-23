@@ -12,6 +12,13 @@ data class SessionRecord(
     val started: Long,
     val updated: Long,
     val entries: List<Entry>,
+    /** A conversation between two people (lines have speakers), not a talk. */
+    val conversation: Boolean = false,
+    /** Conversation: the owner's and the other person's language names. */
+    val mine: String? = null,
+    val theirs: String? = null,
+    /** Conversation: a short summary, in both languages. */
+    val summary: String? = null,
 )
 
 /** One row of the History list. [file] is a saved session (.json) or a transcript from before 3.3 (.txt). */
@@ -64,7 +71,12 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
         val sessions = dir.listFiles { f -> f.name.endsWith(".json") }.orEmpty().mapNotNull { f ->
             val r = load(f) ?: return@mapNotNull null
             val done = r.entries.filter { it.hasTranslation }
-            SessionInfo(f, r.started, r.updated, done.size, done.firstOrNull()?.let { it.text ?: it.text2 }.orEmpty())
+            val preview = if (r.conversation) {
+                listOfNotNull("Conversation · ${r.mine} · ${r.theirs}", r.summary?.lineSequence()?.firstOrNull()).joinToString("\n")
+            } else {
+                done.firstOrNull()?.let { it.text ?: it.text2 }.orEmpty()
+            }
+            SessionInfo(f, r.started, r.updated, done.size, preview)
         }
         val legacy = legacyDir.listFiles { f -> f.name.endsWith(".txt") }.orEmpty().map { f ->
             val started = runCatching { LEGACY_NAME.parse(f.nameWithoutExtension)?.time }.getOrNull() ?: f.lastModified()
@@ -88,11 +100,23 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
             .put("started", r.started)
             .put("updated", r.updated)
             .put("entries", JSONArray().apply { r.entries.forEach { put(entryJson(it)) } })
+            .apply {
+                if (r.conversation) put("conversation", true)
+                r.mine?.let { put("mine", it) }
+                r.theirs?.let { put("theirs", it) }
+                r.summary?.let { put("summary", it) }
+            }
 
         fun fromJson(j: JSONObject): SessionRecord {
             val arr = j.optJSONArray("entries") ?: JSONArray()
             val entries = (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(::entry) }
-            return SessionRecord(j.optLong("started"), j.optLong("updated"), entries)
+            return SessionRecord(
+                j.optLong("started"), j.optLong("updated"), entries,
+                conversation = j.optBoolean("conversation"),
+                mine = j.optString("mine").ifEmpty { null },
+                theirs = j.optString("theirs").ifEmpty { null },
+                summary = j.optString("summary").ifEmpty { null },
+            )
         }
 
         private fun entryJson(e: Entry): JSONObject = JSONObject().apply {
@@ -108,6 +132,10 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
             put("status", e.status.name)
             e.error?.let { put("error", it) }
             if (e.doubtful) put("doubtful", true)
+            e.speaker?.let { put("speaker", it) }
+            e.keys?.let { put("keys", it) }
+            e.note?.let { put("note", it) }
+            if (e.ask) put("ask", true)
             e.timing?.let { t ->
                 put(
                     "timing",
@@ -135,6 +163,10 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
             status = runCatching { EntryStatus.valueOf(j.optString("status")) }.getOrDefault(EntryStatus.DONE),
             error = j.optString("error").ifEmpty { null },
             doubtful = j.optBoolean("doubtful"),
+            speaker = if (j.has("speaker")) j.optInt("speaker") else null,
+            keys = j.optString("keys").ifEmpty { null },
+            note = j.optString("note").ifEmpty { null },
+            ask = j.optBoolean("ask"),
             timing = j.optJSONObject("timing")?.let { t ->
                 LineTiming(
                     spokenEnd = t.optLong("spokenEnd"), audioMs = t.optLong("audioMs"),
@@ -146,6 +178,30 @@ class TranscriptStore(private val dir: File, private val legacyDir: File) {
                 )
             },
         )
+
+        /** A saved conversation as plain text: the summary, then who said what and how it was interpreted. */
+        fun text(r: SessionRecord): String {
+            if (!r.conversation) return text(r.entries, r.started)
+            return buildString {
+                appendLine("Alo conversation — ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(r.started))}")
+                appendLine("${r.mine} · ${r.theirs}")
+                r.summary?.let { appendLine().appendLine(it) }
+                appendLine()
+                val time = SimpleDateFormat("HH:mm:ss", Locale.US)
+                for (e in r.entries) {
+                    if (e.source == null && !e.hasTranslation) continue
+                    val who = when (e.speaker) {
+                        SIDE_MINE -> r.mine
+                        SIDE_THEIRS -> r.theirs
+                        else -> "?"
+                    }
+                    appendLine("[${time.format(Date(e.time))}] $who: ${e.source.orEmpty()}")
+                    e.text?.let { appendLine("  → $it") }
+                    e.note?.let { appendLine("  ($it)") }
+                    appendLine()
+                }
+            }
+        }
 
         /** Plain text for sharing: time, translations, then the original. */
         fun text(entries: List<Entry>, started: Long): String = buildString {

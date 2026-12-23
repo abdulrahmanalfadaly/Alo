@@ -101,7 +101,8 @@ internal class Listening(
             recognizer.awaitModel()
             val batch = mutableListOf(first)
             var samples = audio[first]?.size ?: 0
-            while (true) {
+            // Conversation: each turn is someone's own; joining two would mix two people's words.
+            while (!settings.value.conversation) {
                 val id = asrQueue.tryReceive().getOrNull() ?: break
                 val pcm = audio[id]
                 if (pcm == null || board.find(id) == null) {
@@ -129,10 +130,13 @@ internal class Listening(
         }
         try {
             val pcm = joinAudio(batch.mapNotNull { audio[it] })
-            val asrLanguage = s.fromLanguage?.code ?: autoLanguage()
+            // Conversation: two languages, so Whisper detects each turn's language afresh, with only the
+            // listener's notes as a hint (the other person's last words would pull it to their language).
+            val conversation = s.conversation
+            val asrLanguage = if (conversation) null else s.fromLanguage?.code ?: autoLanguage()
             // While the language is still being detected, the previous words (maybe in another
             // language) would push Whisper to write in that language: e.g. Malay speech written in English.
-            val prompt = whisperPrompt(s, withPrevious = asrLanguage != null)
+            val prompt = if (conversation) s.notes.trim().take(560) else whisperPrompt(s, withPrevious = asrLanguage != null)
             val result = recognizer.transcribe(s.apiKey, pcm, AudioCapture.SAMPLE_RATE, prompt, asrLanguage)
             val asrEnd = System.currentTimeMillis()
             batch.forEach { audio.remove(it) }
@@ -173,7 +177,9 @@ internal class Listening(
             }
             val doubtful = lone && spoken < DOUBTFUL_SPEECH_MS
             lastSpeech = text
-            val lang = if (s.fromLanguage == null) {
+            val lang = if (conversation) {
+                Languages.byName(result.asr.language)?.name ?: result.asr.language
+            } else if (s.fromLanguage == null) {
                 (Languages.byName(result.asr.language) ?: Languages.find(asrLanguage))?.also { l ->
                     if (asrLanguage == null) synchronized(detected) {
                         detected.addLast(l.code)
