@@ -110,7 +110,7 @@ data class AppSettings(
     val autoUpdateCheck: Boolean = true,
     /** Show under each line how long it took and which model translated it. */
     val showTiming: Boolean = true,
-    /** GitHub token for uploading reports to the private diagnostics repository ("" = off). */
+    /** GitHub token for uploading reports to the reports repository (BuildConfig.DIAG_REPO, "" = off). */
     val githubToken: String = "",
     /** Upload reports by themselves (after each session, and crash reports). */
     val autoSendReports: Boolean = true,

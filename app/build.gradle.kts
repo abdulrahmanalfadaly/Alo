@@ -20,8 +20,10 @@ val appVersion = System.getenv("APP_VERSION")?.takeIf { it.isNotBlank() } ?: (fi
 val updateRepo = System.getenv("GITHUB_REPOSITORY")
     ?: (findProperty("updateRepo") as String?)
     ?: "abdulrahmanalfadaly/Alo"
-// Private repository where the app uploads its session and crash reports (with the user's own token).
-val diagRepo = (findProperty("diagRepo") as String?) ?: "abdulrahmanalfadaly/alo-diagnostics"
+// Repository where the app uploads its session and crash reports (with the user's own token), under
+// diagnostics/. Abdo chose to keep them in the public Alo repository (2026-12-23); they were in the
+// private alo-diagnostics before.
+val diagRepo = (findProperty("diagRepo") as String?) ?: updateRepo
 
 android {
     namespace = "com.jum3a.livetranslate"

@@ -9,6 +9,7 @@ on:
     paths-ignore:
       - "**.md"
       - "scripts/**"
+      - "diagnostics/**"
   workflow_dispatch:
 
 permissions:

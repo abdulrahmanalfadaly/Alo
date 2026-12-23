@@ -15,7 +15,9 @@ texts have been removed on purpose.
 - Project folder on the PC: `C:\xampp\htdocs\Projects\Personal\Alo`
 - Public repo: `github.com/abdulrahmanalfadaly/Alo` (branch `main`), renamed from `jum3a-translator`.
   **Never create a new repo under the old name** (see §3).
-- Private repo for the app's reports: `abdulrahmanalfadaly/alo-diagnostics` (`diagRepo`)
+- The app's reports go to `diagnostics/reports/` in this public repo (`diagRepo`, since 2026-12-23,
+  Abdo's choice). The older private `abdulrahmanalfadaly/alo-diagnostics` still holds the copies
+  made before that.
 - **The repo is public**, so nothing secret may ever be committed (see §6).
 
 ### How it works (one paragraph)
@@ -183,7 +185,9 @@ Release tag format: `v{appVersion}-build{N}`, N = highest released build + 1 (CI
 - **Keys** (Groq, Claude, and the GitHub token for reports) are entered on the phone in Settings and
   stored there, encrypted with the Android Keystore (`settings/KeyCipher.kt`). Never hardcode
   a key, never ship a default Claude key in the APK, never ask the user to paste keys into chat.
-- Reports go only to a **private** repo; the app refuses to upload to a public one. Keep that check.
+- Reports are **public** in `diagnostics/` (Abdo chose this on 2026-12-23, knowing they hold the
+  speech text). Report uploads are commits to `main` marked `[skip ci]`, and both workflows ignore
+  `diagnostics/**`, so they never publish a release. Never put keys in a report.
 - Don't accept third-party licence terms on the user's behalf; don't flip security toggles; don't
   stop a build the user has running.
 
