@@ -195,7 +195,7 @@ class GroqClient(private val http: OkHttpClient) : ChatBackend, SpeechToText {
     private fun execute(model: String?, request: Request): JSONObject {
         http.newCall(request).execute().use { resp ->
             if (model != null) reportLimit(model, resp)
-            val text = resp.body?.string().orEmpty()
+            val text = resp.body.string()
             if (!resp.isSuccessful) {
                 var message = "HTTP ${resp.code}"
                 var code: String? = null

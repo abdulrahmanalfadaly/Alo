@@ -88,7 +88,7 @@ class UpdateManager(private val app: Context, private val http: OkHttpClient) {
                 val partial = File(dir, "${target.name}.part")
                 http.newCall(Request.Builder().url(release.apkUrl).build()).execute().use { resp ->
                     if (!resp.isSuccessful) throw IOException("Download failed (HTTP ${resp.code})")
-                    val body = resp.body ?: throw IOException("Empty download")
+                    val body = resp.body
                     val total = body.contentLength().takeIf { it > 0 } ?: release.size
                     body.byteStream().use { input ->
                         partial.outputStream().use { output ->
@@ -161,7 +161,7 @@ class UpdateManager(private val app: Context, private val http: OkHttpClient) {
             }
             if (resp.code == 404) return null // no releases yet
             if (!resp.isSuccessful) throw IOException("GitHub returned HTTP ${resp.code}")
-            val body = resp.body?.string().orEmpty()
+            val body = resp.body.string()
             cache.edit().putString("body", body).putString("etag", resp.header("ETag")).putLong("at", now).apply()
             return parse(body)
         }

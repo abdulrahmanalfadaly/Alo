@@ -109,9 +109,8 @@ class ClaudeClient(private val http: OkHttpClient) : ClaudeBackend {
     private fun stream(client: OkHttpClient, request: Request, onText: (String) -> Unit): ClaudeBackend.Reply {
         try {
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw errorFor(response.code, response.body?.string().orEmpty())
-                val source = response.body?.source()
-                    ?: throw ClaudeException(ClaudeException.Kind.OTHER, "Claude sent an empty reply")
+                if (!response.isSuccessful) throw errorFor(response.code, response.body.string())
+                val source = response.body.source()
                 val reader = StreamReader(onText)
                 while (!reader.done) {
                     val line = source.readUtf8Line() ?: break
@@ -146,7 +145,7 @@ class ClaudeClient(private val http: OkHttpClient) : ClaudeBackend {
     private fun call(client: OkHttpClient, request: Request): String {
         try {
             client.newCall(request).execute().use { response ->
-                val text = response.body?.string().orEmpty()
+                val text = response.body.string()
                 if (!response.isSuccessful) throw errorFor(response.code, text)
                 return text
             }
