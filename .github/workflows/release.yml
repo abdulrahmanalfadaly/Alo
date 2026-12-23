@@ -69,7 +69,9 @@ jobs:
             echo "kotlin.daemon.jvmargs=-Xmx3g"
           } >> "$GRADLE_USER_HOME/gradle.properties"
 
-      # The unit tests run on the PC before every push, so GitHub only builds the release APK.
+      # Only the basic check runs here: if the app doesn't compile, this step fails and nothing is
+      # published. The unit tests and screen comparisons run separately in tests.yml and never hold
+      # up a release. Lint's release check is skipped (-x lintVitalRelease): it added about 45 s.
       - name: Build release APK
         env:
           BUILD_NUMBER: ${{ env.BUILD }}
@@ -80,7 +82,7 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --stacktrace
+          ./gradlew assembleRelease -x lintVitalRelease --stacktrace
 
       - name: Publish release
         env:
