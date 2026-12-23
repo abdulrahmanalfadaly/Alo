@@ -25,7 +25,10 @@ val diagRepo = (findProperty("diagRepo") as String?) ?: "abdulrahmanalfadaly/alo
 
 android {
     namespace = "com.jum3a.livetranslate"
-    compileSdk = 36
+    // Compose and OkHttp need the 37.1 APIs to compile; targetSdk still decides how the app behaves.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.jum3a.livetranslate"

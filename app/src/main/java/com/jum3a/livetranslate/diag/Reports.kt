@@ -146,7 +146,7 @@ class Reports(
 
     private fun call(request: Request): JSONObject {
         http.newCall(request).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
+            val text = resp.body.string()
             if (!resp.isSuccessful) {
                 val msg = runCatching { JSONObject(text).optString("message") }.getOrNull()?.ifBlank { null }
                 throw IOException(
