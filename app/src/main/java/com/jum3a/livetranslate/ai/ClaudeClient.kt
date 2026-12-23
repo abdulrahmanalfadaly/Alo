@@ -174,7 +174,8 @@ class ClaudeClient(private val http: OkHttpClient) : ClaudeBackend {
 
         /** Models where, if Claude declines a passage, the server retries it on a fallback model. */
         fun hasServerFallback(model: String) =
-            model.startsWith("claude-opus-5-5") || model.startsWith("claude-sonnet-5-5") || model.startsWith("claude-fable-5")
+            model.startsWith("claude-opus-5-6") || model.startsWith("claude-sonnet-5-6") ||
+                model.startsWith("claude-opus-5-5") || model.startsWith("claude-sonnet-5-5") || model.startsWith("claude-fable-5")
 
         /** The request body. The instructions and every finished block of the talk are cached. */
         fun body(

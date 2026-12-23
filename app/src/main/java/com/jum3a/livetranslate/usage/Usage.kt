@@ -33,8 +33,8 @@ object Prices {
     class Rate(val input: Double, val cacheWrite: Double, val cacheRead: Double, val output: Double)
 
     fun claude(model: String, promptTokens: Long): Rate? = when {
-        model.startsWith("claude-opus-5-5") -> Rate(4.0, 5.0, 0.20, 20.0)
-        model.startsWith("claude-sonnet-5-5") -> Rate(2.0, 2.5, 0.10, 10.0)
+        model.startsWith("claude-opus-5-6") || model.startsWith("claude-opus-5-5") -> Rate(4.0, 5.0, 0.20, 20.0)
+        model.startsWith("claude-sonnet-5-6") || model.startsWith("claude-sonnet-5-5") -> Rate(2.0, 2.5, 0.10, 10.0)
         model.startsWith("claude-haiku-5-5") ->
             if (promptTokens > 100_000) Rate(0.50, 0.625, 0.05, 2.50) else Rate(0.10, 0.125, 0.01, 0.50)
         // Models a refused passage can fall back to.

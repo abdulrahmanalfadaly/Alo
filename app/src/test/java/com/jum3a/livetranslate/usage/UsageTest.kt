@@ -13,6 +13,17 @@ class UsageTest {
     }
 
     @Test
+    fun `the 5_6 models cost the same as 5_5`() {
+        for ((new, old) in listOf("claude-sonnet-5-6" to "claude-sonnet-5-5", "claude-opus-5-6" to "claude-opus-5-5")) {
+            assertEquals(
+                Prices.claudeCost(old, input = 1_000, cacheWrite = 2_000, cacheRead = 10_000, output = 500),
+                Prices.claudeCost(new, input = 1_000, cacheWrite = 2_000, cacheRead = 10_000, output = 500),
+                1e-12,
+            )
+        }
+    }
+
+    @Test
     fun `Haiku costs more past 100K tokens of prompt`() {
         val small = Prices.claudeCost("claude-haiku-5-5", input = 50_000, cacheWrite = 0, cacheRead = 0, output = 0)
         val large = Prices.claudeCost("claude-haiku-5-5", input = 150_000, cacheWrite = 0, cacheRead = 0, output = 0)
