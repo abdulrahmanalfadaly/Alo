@@ -177,7 +177,8 @@ Release tag format: `v{appVersion}-build{N}`, N = highest released build + 1 (CI
   (all in `.gitignore`). The repo is public.
 - **Never regenerate the signing key.** It is the only key that can update the installed app.
   Backups: `C:\Users\abdul\Jum3a-signing-key` on the PC, and the **private** repo
-  `abdulrahmanalfadaly/jum3a-signing-key`. Never make that repo public.
+  `abdulrahmanalfadaly/alo-signing-key` (renamed from `jum3a-signing-key` on 2026-12-23).
+  Never make that repo public, and never create a new repo named `jum3a-signing-key`.
 - Signing on GitHub uses Actions secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`,
   `KEY_PASSWORD`. Never print or echo them.
 - **Keys** (Groq, Claude, and the GitHub token for reports) are entered on the phone in Settings and
